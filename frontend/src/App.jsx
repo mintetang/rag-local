@@ -755,6 +755,9 @@ export default function App() {
         <button className={tab === "docs" ? "nav active" : "nav"} onClick={() => selectTab("docs")}>
           <FileText size={17} /> Documents
         </button>
+        <button className={tab === "upload" ? "nav active" : "nav"} onClick={() => selectTab("upload")}>
+          <FileUp size={17} /> Upload
+        </button>
 
         <div className="kbtitle historyTitle">
           Conversation history
@@ -818,7 +821,7 @@ export default function App() {
       <main>
         <header>
           <div className="headerTitle"><button className="menuBtn" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={19} /></button>
-          <strong>{tab === "chat" ? "Chat" : "Documents"}</strong></div>
+          <strong>{tab === "chat" ? "Chat" : tab === "upload" ? "Upload" : "Documents"}</strong></div>
           <span className="badge"><Sparkles size={13} /> Local AI</span>
           <div className="headerRight">
             <span className={health?.status === "ok" ? "connected" : "disconnected"}>
@@ -830,21 +833,13 @@ export default function App() {
           </div>
         </header>
 
-        {tab === "docs" ? (
+        {tab === "upload" ? (
           <section className="docpage">
             <div className="heading">
               <div>
-                <h1>Documents</h1>
-                <p>Manage PDF, DOCX, TXT, and Markdown files indexed in your local knowledge base.</p>
+                <h1>Upload documents</h1>
+                <p>Add files or paste text to index them in your local knowledge base.</p>
               </div>
-              <div className="documentHeaderActions">
-                <button className="secondary" type="button" onClick={() => { setCategoryManagerOpen(true); setCategoryError(""); }}><Settings size={15} /> Manage categories</button>
-                <button className="primary" onClick={chooseFile} disabled={uploading}><FileUp size={16} /> Add documents</button>
-              </div>
-            </div>
-            <div className="stats">
-              <div><small>Documents</small><b>{docs.length}</b></div>
-              <div><small>Indexed chunks</small><b>{health?.chunks ?? "—"}</b></div>
             </div>
             <div className="uploadSection">
               <label className="uploadCategorySelect">
@@ -949,6 +944,23 @@ export default function App() {
                       : <AlertCircle className="statusIcon errorIcon" size={18} />}
                 </div>)}
               </div>}
+            </div>
+          </section>
+        ) : tab === "docs" ? (
+          <section className="docpage">
+            <div className="heading">
+              <div>
+                <h1>Documents</h1>
+                <p>Manage PDF, DOCX, TXT, and Markdown files indexed in your local knowledge base.</p>
+              </div>
+              <div className="documentHeaderActions">
+                <button className="secondary" type="button" onClick={() => { setCategoryManagerOpen(true); setCategoryError(""); }}><Settings size={15} /> Manage categories</button>
+                <button className="primary" onClick={() => selectTab("upload")}><FileUp size={16} /> Upload documents</button>
+              </div>
+            </div>
+            <div className="stats">
+              <div><small>Documents</small><b>{docs.length}</b></div>
+              <div><small>Indexed chunks</small><b>{health?.chunks ?? "—"}</b></div>
             </div>
             <div className="contentKeywordSearch" style={{ margin: "12px 0", display: "grid", gap: "8px" }}>
               <label htmlFor="documentContentSearch"><b>Search inside documents</b></label>
@@ -1078,7 +1090,7 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <button className="uploadPrompt" onClick={chooseFile}>
+                  <button className="uploadPrompt" onClick={() => selectTab("upload")}>
                     <FileUp size={16} /> Upload a document to get started
                   </button>
                 </div>
