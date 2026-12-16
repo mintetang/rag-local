@@ -9,10 +9,14 @@ from fastapi.responses import FileResponse
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from app.config import settings
-
+from app.db import connect, ensure_schema
 from app.api.dependencies import get_rag_qa, get_vector_store, get_embeddings
 from app.api.schemas import (AskRequest, RetrieveRequest, UnifiedRetrieveRequest, ConversationCreate, ConversationRename, CategoryCreate, CategoryUpdate, DocumentCategoryUpdate)
-from app.db import connect, ensure_schema
+from app.file_storage import (
+    store_document_file,
+    get_document_file,
+    delete_document_file,
+)
 from app.ingestion.pipeline import ingest_pdf, ingest_docx, ingest_text_file, docx_page_view_path, create_docx_page_view
 from app.rag.query_router import classify_query, metadata_answer
 from app.profiling import profile_stage, set_profile_value
@@ -34,29 +38,60 @@ def health(vector_store=Depends(get_vector_store)):
         raise HTTPException(status_code=503, detail=str(exc))
 
 
+
 @router.post("/documents/upload")
 async def upload_document(file: UploadFile = File(...)):
-    """Upload and index PDF, DOCX, TXT, or Markdown while retaining the original."""
+    """Upload, index, and retain supported originals in PostgreSQL BYTEA.
+
+    PDF, DOCX, and TXT originals are stored in document_files.
+    DOCX page-view PDFs are stored separately with file_role='view_pdf'.
+    Markdown retains its existing filesystem-only behavior.
+    Filesystem copies are retained during this phase.
+    """
     filename = Path(file.filename or "uploaded.pdf").name
     suffix = Path(filename).suffix.lower()
+
     if suffix not in {".pdf", ".docx", ".txt", ".md"}:
-        raise HTTPException(status_code=400, detail="Supported formats are PDF, DOCX, TXT, and MD.")
+        raise HTTPException(
+            status_code=400,
+            detail="Supported formats are PDF, DOCX, TXT, and MD.",
+        )
 
     failure_label = "Document"
+    target_path = None
+    companion_path = None
+    previous_content = None
+    previous_companion = None
+    previous_original_storage = None
+    previous_view_storage = None
+    was_indexed = False
+    ingestion_completed = False
+
     try:
         content = await file.read()
-        if not content:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
+        if not content:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded file is empty.",
+            )
+
+        # ---------------------------------------------------------
+        # 1. Validate file and select existing ingestion function.
+        # ---------------------------------------------------------
         if suffix == ".pdf":
             if not content.startswith(b"%PDF-"):
-                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid PDF.")
+                raise HTTPException(
+                    status_code=400,
+                    detail="The uploaded file does not appear to be a valid PDF.",
+                )
+
             target_dir = Path(settings.pdf_dir).resolve()
             ingest_function = ingest_pdf
             failure_label = "PDF"
+            mime_type = "application/pdf"
+
         elif suffix == ".docx":
-            # DOCX is an OOXML ZIP package. Check both its ZIP integrity and
-            # the main Word document part before retaining or indexing it.
             try:
                 with ZipFile(BytesIO(content)) as archive:
                     bad_member = archive.testzip()
@@ -67,53 +102,256 @@ async def upload_document(file: UploadFile = File(...)):
                     )
             except (BadZipFile, OSError):
                 valid_docx = False
+
             if not valid_docx:
-                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid DOCX document.")
+                raise HTTPException(
+                    status_code=400,
+                    detail="The uploaded file does not appear to be a valid DOCX document.",
+                )
+
             target_dir = Path(settings.docx_dir).resolve()
             ingest_function = ingest_docx
             failure_label = "DOCX"
+            mime_type = (
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            )
+
         elif suffix in {".txt", ".md"}:
             target_dir = Path(settings.text_dir).resolve()
             ingest_function = ingest_text_file
             failure_label = "Markdown" if suffix == ".md" else "TXT"
+            mime_type = (
+                "text/markdown; charset=utf-8"
+                if suffix == ".md"
+                else "text/plain; charset=utf-8"
+            )
 
         target_dir.mkdir(parents=True, exist_ok=True)
-        target_path = (target_dir / filename).resolve()
-        if target_path.parent != target_dir:
-            raise HTTPException(status_code=400, detail="Invalid document filename.")
 
-        # Preserve a same-name original and DOCX page-view companion until
-        # replacement ingestion succeeds.
-        previous_content = target_path.read_bytes() if target_path.is_file() else None
-        previous_companion = None
-        companion_path = None
+        target_path = (target_dir / filename).resolve()
+
+        if target_path.parent != target_dir:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid document filename.",
+            )
+
+        # ---------------------------------------------------------
+        # 2. Capture existing document state for safe replacement.
+        # ---------------------------------------------------------
+        previous_content = (
+            target_path.read_bytes()
+            if target_path.is_file()
+            else None
+        )
+
         if suffix == ".docx":
             companion_path = docx_page_view_path(target_path)
-            previous_companion = companion_path.read_bytes() if companion_path.is_file() else None
-        upload_temp = target_path.with_name(target_path.name + ".uploading")
+
+            previous_companion = (
+                companion_path.read_bytes()
+                if companion_path.is_file()
+                else None
+            )
+
+        storage_enabled = suffix in {".pdf", ".docx", ".txt"}
+
+        if storage_enabled:
+            schema = settings.pg_schema
+
+            with connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f'SELECT 1 FROM "{schema}".documents WHERE source = %s',
+                        (filename,),
+                    )
+                    was_indexed = cur.fetchone() is not None
+
+            previous_original_storage = get_document_file(
+                document_source=filename,
+                file_role="original",
+            )
+
+            if suffix == ".docx":
+                previous_view_storage = get_document_file(
+                    document_source=filename,
+                    file_role="view_pdf",
+                )
+
+            # If the indexed document has no filesystem original,
+            # recover the prior original from BYTEA when available.
+            if previous_content is None and previous_original_storage is not None:
+                previous_content = previous_original_storage["file_data"]
+
+            # Do not overwrite an existing indexed document if neither
+            # filesystem nor BYTEA contains its previous original.
+            if was_indexed and previous_content is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Cannot safely replace this indexed document because "
+                        "its previous original file is unavailable."
+                    ),
+                )
+
+            if (
+                suffix == ".docx"
+                and previous_companion is None
+                and previous_view_storage is not None
+            ):
+                previous_companion = previous_view_storage["file_data"]
+
+        # ---------------------------------------------------------
+        # 3. Write new upload to filesystem staging path.
+        # ---------------------------------------------------------
+        upload_temp = target_path.with_name(
+            target_path.name + ".uploading"
+        )
+
         upload_temp.write_bytes(content)
         upload_temp.replace(target_path)
 
         try:
-            return ingest_function(target_path)
-        except Exception:
+            # -----------------------------------------------------
+            # 4. Run the existing ingestion pipeline unchanged.
+            # -----------------------------------------------------
+            result = ingest_function(target_path)
+            ingestion_completed = True
+
+            # -----------------------------------------------------
+            # 5. Store supported original files in PostgreSQL.
+            # -----------------------------------------------------
+            if storage_enabled:
+                store_document_file(
+                    document_source=filename,
+                    file_role="original",
+                    filename=filename,
+                    file_extension=suffix.lstrip("."),
+                    mime_type=mime_type,
+                    file_data=content,
+                )
+
+                if suffix == ".docx":
+                    if companion_path is None or not companion_path.is_file():
+                        raise RuntimeError(
+                            "DOCX ingestion completed but its companion PDF "
+                            "was not found."
+                        )
+
+                    companion_data = companion_path.read_bytes()
+
+                    store_document_file(
+                        document_source=filename,
+                        file_role="view_pdf",
+                        filename=companion_path.name,
+                        file_extension="pdf",
+                        mime_type="application/pdf",
+                        file_data=companion_data,
+                    )
+
+                result["original_storage"] = "postgresql_bytea"
+
+                if suffix == ".docx":
+                    result["view_pdf_storage"] = "postgresql_bytea"
+
+            else:
+                result["original_storage"] = "filesystem"
+
+            return result
+
+        except Exception as operation_error:
+            # -----------------------------------------------------
+            # 6. Restore previous filesystem copies.
+            # -----------------------------------------------------
             if previous_content is not None:
                 target_path.write_bytes(previous_content)
             elif target_path.exists():
                 target_path.unlink()
+
             if companion_path is not None:
                 if previous_companion is not None:
-                    companion_path.parent.mkdir(parents=True, exist_ok=True)
+                    companion_path.parent.mkdir(
+                        parents=True,
+                        exist_ok=True,
+                    )
                     companion_path.write_bytes(previous_companion)
                 elif companion_path.exists():
                     companion_path.unlink()
+
+            # -----------------------------------------------------
+            # 7. Restore previous BYTEA records.
+            # -----------------------------------------------------
+            if storage_enabled:
+                if previous_original_storage is not None:
+                    store_document_file(
+                        document_source=filename,
+                        file_role="original",
+                        filename=previous_original_storage["filename"],
+                        file_extension=previous_original_storage["file_extension"],
+                        mime_type=previous_original_storage["mime_type"],
+                        file_data=previous_original_storage["file_data"],
+                    )
+                else:
+                    delete_document_file(
+                        document_source=filename,
+                        file_role="original",
+                    )
+
+                if suffix == ".docx":
+                    if previous_view_storage is not None:
+                        store_document_file(
+                            document_source=filename,
+                            file_role="view_pdf",
+                            filename=previous_view_storage["filename"],
+                            file_extension=previous_view_storage["file_extension"],
+                            mime_type=previous_view_storage["mime_type"],
+                            file_data=previous_view_storage["file_data"],
+                        )
+                    else:
+                        delete_document_file(
+                            document_source=filename,
+                            file_role="view_pdf",
+                        )
+
+            # -----------------------------------------------------
+            # 8. Restore the previous indexed content if ingestion
+            #    had completed before a later storage operation failed.
+            # -----------------------------------------------------
+            if was_indexed and ingestion_completed:
+                if previous_content is None:
+                    raise RuntimeError(
+                        "Upload failed and the previous indexed content "
+                        "could not be restored."
+                    ) from operation_error
+
+                ingest_function(target_path)
+
+            elif not was_indexed:
+                # New document: remove its DB record and chunks.
+                schema = settings.pg_schema
+
+                with connect() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            f'DELETE FROM "{schema}".documents WHERE source = %s',
+                            (filename,),
+                        )
+
             raise
+
     except HTTPException:
         raise
+
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"{failure_label} ingestion failed: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"{failure_label} upload/storage failed: {exc}",
+        ) from exc
+
     finally:
         await file.close()
+
 
 
 
@@ -283,31 +521,43 @@ def assign_document_category(source: str, request: DocumentCategoryUpdate):
 
 @router.patch("/documents/{source}/rename")
 def rename_document(source: str, request: dict):
-    """Rename an indexed document without re-indexing or regenerating embeddings."""
+    """Rename a document in place without re-indexing or changing stored bytes."""
+    ensure_schema()
+
     source = source.strip()
     new_filename = str(request.get("new_filename") or "").strip()
-
     allowed_suffixes = {".pdf", ".docx", ".txt", ".md"}
+
     if (
-        not source or Path(source).name != source or "/" in source or "\\" in source
+        not source
+        or Path(source).name != source
+        or "/" in source
+        or "\\" in source
         or Path(source).suffix.lower() not in allowed_suffixes
     ):
         raise HTTPException(status_code=400, detail="Invalid current document filename.")
 
     if (
-        not new_filename or Path(new_filename).name != new_filename
-        or "/" in new_filename or "\\" in new_filename
+        not new_filename
+        or Path(new_filename).name != new_filename
+        or "/" in new_filename
+        or "\\" in new_filename
         or Path(new_filename).suffix.lower() not in allowed_suffixes
     ):
         raise HTTPException(status_code=400, detail="Invalid new document filename.")
 
-    if Path(new_filename).suffix.lower() != Path(source).suffix.lower():
-        raise HTTPException(status_code=400, detail="The filename extension must remain unchanged.")
+    suffix = Path(source).suffix.lower()
+    if Path(new_filename).suffix.lower() != suffix:
+        raise HTTPException(
+            status_code=400,
+            detail="The filename extension must remain unchanged.",
+        )
 
     if new_filename == source:
         return {"source": source, "new_source": new_filename, "result": "unchanged"}
 
-    suffix = Path(source).suffix.lower()
+    # PostgreSQL BYTEA is authoritative for PDF/DOCX/TXT. Rename any retained
+    # filesystem copies for compatibility with the current ingestion workflow.
     if suffix == ".pdf":
         source_dir = Path(settings.pdf_dir).resolve()
     elif suffix == ".docx":
@@ -319,106 +569,164 @@ def rename_document(source: str, request: dict):
     new_path = (source_dir / new_filename).resolve()
     if old_path.parent != source_dir or new_path.parent != source_dir:
         raise HTTPException(status_code=400, detail="Invalid document path.")
-    if not old_path.is_file():
-        raise HTTPException(status_code=404, detail="The original document file is not available on disk.")
-    if new_path.exists():
-        raise HTTPException(status_code=409, detail=f"A file named '{new_filename}' already exists.")
 
     old_companion = new_companion = None
     if suffix == ".docx":
         old_companion = docx_page_view_path(old_path)
         new_companion = docx_page_view_path(new_path)
-        if new_companion.exists():
-            raise HTTPException(status_code=409, detail="A DOCX page-view companion with the new filename already exists.")
 
     schema = _schema()
     file_moved = False
     companion_moved = False
+
     try:
         with connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    f'SELECT category_id, created_at, updated_at FROM "{schema}".documents '
-                    'WHERE source=%s FOR UPDATE',
+                    f'SELECT category_id, created_at FROM "{schema}".documents '
+                    'WHERE source = %s FOR UPDATE',
                     (source,),
                 )
                 document = cur.fetchone()
                 if not document:
-                    raise HTTPException(status_code=404, detail=f"Document '{source}' is not indexed.")
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Document '{source}' is not indexed.",
+                    )
 
                 cur.execute(
-                    f'SELECT 1 FROM "{schema}".documents WHERE source=%s',
+                    f'SELECT 1 FROM "{schema}".documents WHERE source = %s',
                     (new_filename,),
                 )
                 if cur.fetchone():
-                    raise HTTPException(status_code=409, detail=f"A document named '{new_filename}' is already indexed.")
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Document '{new_filename}' already exists.",
+                    )
 
-                # Insert the replacement parent row first because document_chunks.source
-                # references documents.source without ON UPDATE CASCADE.
                 cur.execute(
-                    f'INSERT INTO "{schema}".documents(source, category_id, created_at, updated_at) '
-                    'VALUES (%s, %s, %s, NOW())',
-                    (new_filename, document[0], document[1]),
+                    f'SELECT file_role FROM "{schema}".document_files '
+                    'WHERE document_source = %s',
+                    (source,),
                 )
+                stored_roles = {row[0] for row in cur.fetchall()}
+                original_in_db = "original" in stored_roles
 
-                old_path.replace(new_path)
-                file_moved = True
+                # Markdown remains filesystem-only. Other supported formats may
+                # be renamed even if their transition-era disk copy is absent.
+                if suffix == ".md" and not old_path.is_file():
+                    raise HTTPException(
+                        status_code=404,
+                        detail="The Markdown original is not available on disk.",
+                    )
+                if new_path.exists():
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"A file named '{new_filename}' already exists.",
+                    )
+                if suffix == ".docx" and new_companion.exists():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="A DOCX page-view companion with the new filename already exists.",
+                    )
+                if suffix != ".md" and not old_path.is_file() and not original_in_db:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=(
+                            "The original document is unavailable in both "
+                            "PostgreSQL and the filesystem."
+                        ),
+                    )
 
-                if old_companion and old_companion.is_file():
+                # Move retained disk copies before the DB commit. Restore them
+                # in the exception handlers if any later step fails.
+                if old_path.is_file():
+                    old_path.replace(new_path)
+                    file_moved = True
+
+                if old_companion is not None and old_companion.is_file():
                     old_companion.replace(new_companion)
                     companion_moved = True
 
-                # Only the source key changes; chunk IDs, content, page numbers,
-                # chunk indexes, and embedding vectors remain untouched.
+                # Phase 15.2A configured ON UPDATE CASCADE for chunks.source
+                # and document_files.document_source. This preserves chunk IDs,
+                # vectors, page numbers, file IDs, BYTEA, hashes, and file sizes.
                 cur.execute(
-                    f'UPDATE "{schema}".document_chunks SET source=%s WHERE source=%s',
+                    f'UPDATE "{schema}".documents '
+                    'SET source = %s, updated_at = NOW() WHERE source = %s',
                     (new_filename, source),
                 )
+                if cur.rowcount != 1:
+                    raise RuntimeError("Document rename did not update exactly one record.")
 
-                # Keep historical chat citations aligned with the renamed source.
+                # Change metadata only. The BYTEA payload and SHA-256 remain intact.
                 cur.execute(
-                    f'SELECT id, sources FROM "{schema}".messages WHERE sources IS NOT NULL'
+                    f'UPDATE "{schema}".document_files '
+                    "SET filename = %s, updated_at = NOW() "
+                    "WHERE document_source = %s AND file_role = 'original'",
+                    (new_filename, new_filename),
+                )
+                if suffix == ".docx":
+                    cur.execute(
+                        f'UPDATE "{schema}".document_files '
+                        "SET filename = %s, updated_at = NOW() "
+                        "WHERE document_source = %s AND file_role = 'view_pdf'",
+                        (new_filename + ".pdf", new_filename),
+                    )
+
+                # Update historical citation source labels in JSONB messages.
+                cur.execute(
+                    f'SELECT id, sources FROM "{schema}".messages '
+                    'WHERE sources IS NOT NULL'
                 )
                 for message_id, sources in cur.fetchall():
                     if not isinstance(sources, list):
                         continue
+
                     changed = False
                     updated_sources = []
                     for item in sources:
                         if isinstance(item, dict):
-                            updated = dict(item)
+                            updated_item = dict(item)
                             for key in ("source", "filename", "name"):
-                                if updated.get(key) == source:
-                                    updated[key] = new_filename
+                                if updated_item.get(key) == source:
+                                    updated_item[key] = new_filename
                                     changed = True
-                            updated_sources.append(updated)
+                            updated_sources.append(updated_item)
                         else:
                             updated_sources.append(item)
+
                     if changed:
                         cur.execute(
-                            f'UPDATE "{schema}".messages SET sources=%s::jsonb WHERE id=%s',
+                            f'UPDATE "{schema}".messages SET sources = %s::jsonb '
+                            'WHERE id = %s',
                             (json.dumps(updated_sources), message_id),
                         )
 
-                cur.execute(
-                    f'DELETE FROM "{schema}".documents WHERE source=%s',
-                    (source,),
-                )
             conn.commit()
 
-        return {"source": source, "new_source": new_filename, "result": "renamed"}
+        return {
+            "source": source,
+            "new_source": new_filename,
+            "result": "renamed",
+        }
+
     except HTTPException:
         if file_moved and new_path.exists():
             new_path.replace(old_path)
-        if companion_moved and new_companion and new_companion.exists():
+        if companion_moved and new_companion is not None and new_companion.exists():
             new_companion.replace(old_companion)
         raise
+
     except Exception as exc:
         if file_moved and new_path.exists():
             new_path.replace(old_path)
-        if companion_moved and new_companion and new_companion.exists():
+        if companion_moved and new_companion is not None and new_companion.exists():
             new_companion.replace(old_companion)
-        raise HTTPException(status_code=500, detail=f"Document rename failed: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Document rename failed: {exc}",
+        ) from exc
 
 
 @router.get("/documents")
@@ -834,4 +1142,3 @@ def ask(request: AskRequest, rag_qa=Depends(get_rag_qa), vector_store=Depends(ge
             conn.commit()
     result["conversation_id"] = str(conversation_id)
     return result
-

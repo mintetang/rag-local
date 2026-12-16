@@ -1,0 +1,5 @@
+Phase 15.3B Storage Integration Test
+
+This is a temporary test document.
+The purpose is to verify that the original TXT file
+is stored in PostgreSQL BYTEA with the correct SHA256 checksum.
