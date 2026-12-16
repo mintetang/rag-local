@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     chunk_size: int = 1000
     chunk_overlap: int = 200
     top_k: int = 5
+    summary_top_k: int = 15
     min_similarity: float = 0.0
     answer_min_similarity: float = 0.35  # Phase 7.1 evidence gate; tune during evaluation
     temperature: float = 0.1

@@ -52,6 +52,17 @@ class RAGQA:
         )
         return any(re.search(p, question, re.IGNORECASE) for p in patterns)
 
+    
+    @staticmethod
+    def _is_document_summary(question: str) -> bool:
+        """Recognize explicit summary requests without changing other query intents."""
+        patterns = (
+            r"\b(summarize|summarise|summary|summarization|summarisation)\b",
+            r"\b(key points|main points)\b",
+            r"摘要|總結|总结|整理重點|整理要點|重點摘要|要點摘要",
+        )
+        return any(re.search(pattern, question, re.IGNORECASE) for pattern in patterns)
+
 
 
     def _exact_search_answer(self, question: str, source: str | None) -> dict:
@@ -561,36 +572,70 @@ class RAGQA:
     def ask(self, question: str, top_k: int | None = None, source: str | None = None, min_similarity: float = 0.0) -> dict:
         if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
+
         available_sources = [
             item["source"] for item in self.vector_store.list_documents()
         ]
+
         resolved_source, unavailable_source = self._resolve_document_source(
             question, available_sources, source
         )
+
         if unavailable_source:
             return self._source_unavailable_result(question, unavailable_source)
+
         source = resolved_source
 
+        # Handle exact-search requests without changing existing behavior.
         if is_exact_search_query(question):
             with profile_stage("qa.exact_search_total"):
                 result = self._exact_search_answer(question, source)
+
             set_profile_value("retrieval_strategy", result["retrieval_strategy"])
             set_profile_value("retrieved_chunk_count", len(result["retrieved_chunks"]))
             return result
-        final_k = int(top_k or settings.top_k)
+
+        # Classify the query and determine retrieval depth.
         with profile_stage("qa.query_classification"):
             comparison = self._is_comparison(question)
             enumeration = self._is_enumeration(question)
-            retrieval_k = max(final_k, 12) if enumeration else (max(final_k, 8) if comparison else final_k)
+
+            # Use higher retrieval only for explicit document-summary requests.
+            # Preserve existing comparison and enumeration behavior.
+            summary_mode = (
+                bool(source)
+                and self._is_document_summary(question)
+                and not comparison
+                and not enumeration
+            )
+
+            final_k = (
+                int(settings.summary_top_k)
+                if summary_mode
+                else int(top_k or settings.top_k)
+            )
+
+            retrieval_k = (
+                max(final_k, 12)
+                if enumeration
+                else (max(final_k, 8) if comparison else final_k)
+            )
+
         query_embedding = self.embedder.embed_text(question.strip())
+
         with profile_stage("qa.retrieval_total"):
             retrieved, strategy = self._retrieve(
-                question, query_embedding, retrieval_k, source,
-                min_similarity, comparison, enumeration
+                question,
+                query_embedding,
+                retrieval_k,
+                source,
+                min_similarity,
+                comparison,
+                enumeration
             )
+
         set_profile_value("retrieved_chunk_count", len(retrieved))
         set_profile_value("retrieval_strategy", strategy)
-
 
         if not retrieved:
             if strategy == "requested_source_unavailable":
@@ -600,6 +645,7 @@ class RAGQA:
                 )
             else:
                 answer = "No relevant document content was found."
+
             return {
                 "question": question,
                 "answer": answer,
@@ -612,9 +658,15 @@ class RAGQA:
             }
 
         with profile_stage("qa.evidence_sufficiency_check"):
-            best_similarity = max(float(item.get("similarity", 0.0)) for item in retrieved)
-            answer_min_similarity = float(getattr(settings, "answer_min_similarity", 0.35))
+            best_similarity = max(
+                float(item.get("similarity", 0.0)) for item in retrieved
+            )
+            answer_min_similarity = float(
+                getattr(settings, "answer_min_similarity", 0.35)
+            )
+
         set_profile_value("best_similarity", round(best_similarity, 4))
+
         if best_similarity < answer_min_similarity:
             return {
                 "question": question,
@@ -635,18 +687,20 @@ class RAGQA:
         with profile_stage("qa.prompt_construction"):
             context_parts = [
                 (
-                    f'[Evidence source: {item["source"]} | Page: {item["page"]}]\\n{item["text"]}'
+                    f'[Evidence source: {item["source"]} | Page: {item["page"]}]\n{item["text"]}'
                     if item.get("page") is not None and item["page"] > 0
-                    else f'[Evidence source: {item["source"]} | Chunk: {item.get("chunk_index", "unknown")}]\\n{item["text"]}'
+                    else f'[Evidence source: {item["source"]} | Chunk: {item.get("chunk_index", "unknown")}]\n{item["text"]}'
                 )
                 for item in retrieved
             ]
+
             context = "\n\n---\n\n".join(context_parts)
+
             user_prompt = f"""Retrieved evidence (use only this evidence; source labels are authoritative):
+    {context}
 
-{context}
+    Question: 
 
-Question:
 {question}
 
 Answer directly and concisely while preserving all material information needed to answer the question. Prefer a short paragraph or a compact bullet list; avoid repetition and unnecessary background. Do not impose arbitrary word or item limits.
