@@ -5,7 +5,7 @@ from zipfile import BadZipFile, ZipFile
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
 from app.config import settings
@@ -17,7 +17,11 @@ from app.file_storage import (
     get_document_file,
     delete_document_file,
 )
-from app.ingestion.pipeline import ingest_pdf, ingest_docx, ingest_text_file, docx_page_view_path, create_docx_page_view
+from app.ingestion.pipeline import (
+    ingest_pdf, ingest_docx, ingest_text_file,
+    ingest_pdf_bytes, ingest_docx_bytes, ingest_text_bytes,
+    docx_page_view_path, create_docx_page_view,
+)
 from app.rag.query_router import classify_query, metadata_answer
 from app.profiling import profile_stage, set_profile_value
 
@@ -38,190 +42,91 @@ def health(vector_store=Depends(get_vector_store)):
         raise HTTPException(status_code=503, detail=str(exc))
 
 
-
 @router.post("/documents/upload")
 async def upload_document(file: UploadFile = File(...)):
-    """Upload, index, and retain supported originals in PostgreSQL BYTEA.
+    """Index uploads; PDF/DOCX/TXT originals live only in PostgreSQL BYTEA.
 
-    PDF, DOCX, and TXT originals are stored in document_files.
-    DOCX page-view PDFs are stored separately with file_role='view_pdf'.
-    Markdown retains its existing filesystem-only behavior.
-    Filesystem copies are retained during this phase.
+    DOCX conversion uses temporary processing files and stores its PDF companion
+    as BYTEA. Markdown retains its existing filesystem-only behavior.
     """
     filename = Path(file.filename or "uploaded.pdf").name
     suffix = Path(filename).suffix.lower()
-
     if suffix not in {".pdf", ".docx", ".txt", ".md"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Supported formats are PDF, DOCX, TXT, and MD.",
-        )
+        raise HTTPException(status_code=400, detail="Supported formats are PDF, DOCX, TXT, and MD.")
 
-    failure_label = "Document"
-    target_path = None
-    companion_path = None
-    previous_content = None
-    previous_companion = None
-    previous_original_storage = None
-    previous_view_storage = None
+    failure_label = suffix.lstrip(".").upper()
+    storage_enabled = suffix in {".pdf", ".docx", ".txt"}
+    mime_types = {
+        ".pdf": "application/pdf",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".txt": "text/plain; charset=utf-8",
+        ".md": "text/markdown; charset=utf-8",
+    }
+    mime_type = mime_types[suffix]
+    previous_original = None
+    previous_view = None
     was_indexed = False
-    ingestion_completed = False
+    ingestion_started = False
 
     try:
         content = await file.read()
-
         if not content:
-            raise HTTPException(
-                status_code=400,
-                detail="Uploaded file is empty.",
-            )
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-        # ---------------------------------------------------------
-        # 1. Validate file and select existing ingestion function.
-        # ---------------------------------------------------------
-        if suffix == ".pdf":
-            if not content.startswith(b"%PDF-"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="The uploaded file does not appear to be a valid PDF.",
-                )
+        if suffix == ".pdf" and not content.startswith(b"%PDF-"):
+            raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid PDF.")
 
-            target_dir = Path(settings.pdf_dir).resolve()
-            ingest_function = ingest_pdf
-            failure_label = "PDF"
-            mime_type = "application/pdf"
-
-        elif suffix == ".docx":
+        if suffix == ".docx":
             try:
                 with ZipFile(BytesIO(content)) as archive:
-                    bad_member = archive.testzip()
                     valid_docx = (
-                        bad_member is None
+                        archive.testzip() is None
                         and "[Content_Types].xml" in archive.namelist()
                         and "word/document.xml" in archive.namelist()
                     )
             except (BadZipFile, OSError):
                 valid_docx = False
-
             if not valid_docx:
-                raise HTTPException(
-                    status_code=400,
-                    detail="The uploaded file does not appear to be a valid DOCX document.",
-                )
+                raise HTTPException(status_code=400, detail="The uploaded file does not appear to be a valid DOCX document.")
 
-            target_dir = Path(settings.docx_dir).resolve()
-            ingest_function = ingest_docx
-            failure_label = "DOCX"
-            mime_type = (
-                "application/vnd.openxmlformats-officedocument."
-                "wordprocessingml.document"
-            )
-
-        elif suffix in {".txt", ".md"}:
-            target_dir = Path(settings.text_dir).resolve()
-            ingest_function = ingest_text_file
-            failure_label = "Markdown" if suffix == ".md" else "TXT"
-            mime_type = (
-                "text/markdown; charset=utf-8"
-                if suffix == ".md"
-                else "text/plain; charset=utf-8"
-            )
-
-        target_dir.mkdir(parents=True, exist_ok=True)
-
-        target_path = (target_dir / filename).resolve()
-
-        if target_path.parent != target_dir:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid document filename.",
-            )
-
-        # ---------------------------------------------------------
-        # 2. Capture existing document state for safe replacement.
-        # ---------------------------------------------------------
-        previous_content = (
-            target_path.read_bytes()
-            if target_path.is_file()
-            else None
-        )
-
-        if suffix == ".docx":
-            companion_path = docx_page_view_path(target_path)
-
-            previous_companion = (
-                companion_path.read_bytes()
-                if companion_path.is_file()
-                else None
-            )
-
-        storage_enabled = suffix in {".pdf", ".docx", ".txt"}
-
+        schema = settings.pg_schema
         if storage_enabled:
-            schema = settings.pg_schema
-
             with connect() as conn:
                 with conn.cursor() as cur:
-                    cur.execute(
-                        f'SELECT 1 FROM "{schema}".documents WHERE source = %s',
-                        (filename,),
-                    )
+                    cur.execute(f'SELECT 1 FROM "{schema}".documents WHERE source = %s', (filename,))
                     was_indexed = cur.fetchone() is not None
-
-            previous_original_storage = get_document_file(
-                document_source=filename,
-                file_role="original",
-            )
-
+            previous_original = get_document_file(document_source=filename, file_role="original")
             if suffix == ".docx":
-                previous_view_storage = get_document_file(
-                    document_source=filename,
-                    file_role="view_pdf",
-                )
-
-            # If the indexed document has no filesystem original,
-            # recover the prior original from BYTEA when available.
-            if previous_content is None and previous_original_storage is not None:
-                previous_content = previous_original_storage["file_data"]
-
-            # Do not overwrite an existing indexed document if neither
-            # filesystem nor BYTEA contains its previous original.
-            if was_indexed and previous_content is None:
+                previous_view = get_document_file(document_source=filename, file_role="view_pdf")
+            if was_indexed and previous_original is None:
                 raise HTTPException(
                     status_code=409,
-                    detail=(
-                        "Cannot safely replace this indexed document because "
-                        "its previous original file is unavailable."
-                    ),
+                    detail="Cannot safely replace this indexed document because its PostgreSQL original is unavailable.",
                 )
 
-            if (
-                suffix == ".docx"
-                and previous_companion is None
-                and previous_view_storage is not None
-            ):
-                previous_companion = previous_view_storage["file_data"]
-
-        # ---------------------------------------------------------
-        # 3. Write new upload to filesystem staging path.
-        # ---------------------------------------------------------
-        upload_temp = target_path.with_name(
-            target_path.name + ".uploading"
-        )
-
-        upload_temp.write_bytes(content)
-        upload_temp.replace(target_path)
-
         try:
-            # -----------------------------------------------------
-            # 4. Run the existing ingestion pipeline unchanged.
-            # -----------------------------------------------------
-            result = ingest_function(target_path)
-            ingestion_completed = True
+            ingestion_started = True
+            if suffix == ".pdf":
+                result = ingest_pdf_bytes(content, filename)
+                companion_data = None
+            elif suffix == ".docx":
+                result, companion_data = ingest_docx_bytes(content, filename)
+            elif suffix == ".txt":
+                result = ingest_text_bytes(content, filename)
+                companion_data = None
+            else:
+                # Markdown remains filesystem-backed as before.
+                target_dir = Path(settings.text_dir).resolve()
+                target_dir.mkdir(parents=True, exist_ok=True)
+                target_path = (target_dir / filename).resolve()
+                if target_path.parent != target_dir:
+                    raise HTTPException(status_code=400, detail="Invalid document filename.")
+                staging_path = target_path.with_name(target_path.name + ".uploading")
+                staging_path.write_bytes(content)
+                staging_path.replace(target_path)
+                result = ingest_text_file(target_path)
+                companion_data = None
 
-            # -----------------------------------------------------
-            # 5. Store supported original files in PostgreSQL.
-            # -----------------------------------------------------
             if storage_enabled:
                 store_document_file(
                     document_source=filename,
@@ -231,126 +136,80 @@ async def upload_document(file: UploadFile = File(...)):
                     mime_type=mime_type,
                     file_data=content,
                 )
-
                 if suffix == ".docx":
-                    if companion_path is None or not companion_path.is_file():
-                        raise RuntimeError(
-                            "DOCX ingestion completed but its companion PDF "
-                            "was not found."
-                        )
-
-                    companion_data = companion_path.read_bytes()
-
+                    if not companion_data:
+                        raise RuntimeError("DOCX conversion returned an empty page-view PDF.")
                     store_document_file(
                         document_source=filename,
                         file_role="view_pdf",
-                        filename=companion_path.name,
+                        filename=filename + ".pdf",
                         file_extension="pdf",
                         mime_type="application/pdf",
                         file_data=companion_data,
                     )
-
                 result["original_storage"] = "postgresql_bytea"
-
                 if suffix == ".docx":
                     result["view_pdf_storage"] = "postgresql_bytea"
-
             else:
                 result["original_storage"] = "filesystem"
-
             return result
 
         except Exception as operation_error:
-            # -----------------------------------------------------
-            # 6. Restore previous filesystem copies.
-            # -----------------------------------------------------
-            if previous_content is not None:
-                target_path.write_bytes(previous_content)
-            elif target_path.exists():
-                target_path.unlink()
-
-            if companion_path is not None:
-                if previous_companion is not None:
-                    companion_path.parent.mkdir(
-                        parents=True,
-                        exist_ok=True,
-                    )
-                    companion_path.write_bytes(previous_companion)
-                elif companion_path.exists():
-                    companion_path.unlink()
-
-            # -----------------------------------------------------
-            # 7. Restore previous BYTEA records.
-            # -----------------------------------------------------
             if storage_enabled:
-                if previous_original_storage is not None:
+                # Restore previous file payloads before restoring the old index.
+                if previous_original is not None:
                     store_document_file(
                         document_source=filename,
                         file_role="original",
-                        filename=previous_original_storage["filename"],
-                        file_extension=previous_original_storage["file_extension"],
-                        mime_type=previous_original_storage["mime_type"],
-                        file_data=previous_original_storage["file_data"],
+                        filename=previous_original["filename"],
+                        file_extension=previous_original["file_extension"],
+                        mime_type=previous_original["mime_type"],
+                        file_data=previous_original["file_data"],
                     )
                 else:
-                    delete_document_file(
-                        document_source=filename,
-                        file_role="original",
-                    )
+                    delete_document_file(document_source=filename, file_role="original")
 
                 if suffix == ".docx":
-                    if previous_view_storage is not None:
+                    if previous_view is not None:
                         store_document_file(
                             document_source=filename,
                             file_role="view_pdf",
-                            filename=previous_view_storage["filename"],
-                            file_extension=previous_view_storage["file_extension"],
-                            mime_type=previous_view_storage["mime_type"],
-                            file_data=previous_view_storage["file_data"],
+                            filename=previous_view["filename"],
+                            file_extension=previous_view["file_extension"],
+                            mime_type=previous_view["mime_type"],
+                            file_data=previous_view["file_data"],
                         )
                     else:
-                        delete_document_file(
-                            document_source=filename,
-                            file_role="view_pdf",
-                        )
+                        delete_document_file(document_source=filename, file_role="view_pdf")
 
-            # -----------------------------------------------------
-            # 8. Restore the previous indexed content if ingestion
-            #    had completed before a later storage operation failed.
-            # -----------------------------------------------------
-            if was_indexed and ingestion_completed:
-                if previous_content is None:
-                    raise RuntimeError(
-                        "Upload failed and the previous indexed content "
-                        "could not be restored."
-                    ) from operation_error
-
-                ingest_function(target_path)
-
-            elif not was_indexed:
-                # New document: remove its DB record and chunks.
-                schema = settings.pg_schema
-
-                with connect() as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            f'DELETE FROM "{schema}".documents WHERE source = %s',
-                            (filename,),
-                        )
-
+                if was_indexed and previous_original is not None:
+                    old_bytes = previous_original["file_data"]
+                    if suffix == ".pdf":
+                        ingest_pdf_bytes(old_bytes, filename)
+                    elif suffix == ".docx":
+                        ingest_docx_bytes(old_bytes, filename)
+                    else:
+                        ingest_text_bytes(old_bytes, filename)
+                elif not was_indexed:
+                    with connect() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute(f'DELETE FROM "{schema}".documents WHERE source = %s', (filename,))
+            elif suffix == ".md":
+                # The Markdown path behavior is intentionally unchanged; remove
+                # a newly-created indexed row if this was not a replacement.
+                if not was_indexed:
+                    with connect() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute(f'DELETE FROM "{schema}".documents WHERE source = %s', (filename,))
             raise
 
     except HTTPException:
         raise
-
     except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"{failure_label} upload/storage failed: {exc}",
-        ) from exc
-
+        raise HTTPException(status_code=500, detail=f"{failure_label} upload/storage failed: {exc}") from exc
     finally:
         await file.close()
+
 
 
 
@@ -790,72 +649,94 @@ def get_document_content(
 
 @router.get("/documents/{source}/text")
 def get_document_text_for_editing(source: str, vector_store=Depends(get_vector_store)):
-    """Return the original full text of an indexed TXT file for editing."""
+    """Return the original full text of an indexed TXT file from PostgreSQL."""
     if Path(source).name != source or Path(source).suffix.lower() != ".txt":
         raise HTTPException(status_code=400, detail="Only TXT documents can be edited.")
-    source_dir = Path(settings.text_dir).resolve()
-    original_path = (source_dir / source).resolve()
-    if original_path.parent != source_dir:
-        raise HTTPException(status_code=400, detail="Invalid document path.")
     if not vector_store.document_exists(source):
         raise HTTPException(status_code=404, detail="Document is not indexed.")
-    if not original_path.is_file():
-        raise HTTPException(status_code=404, detail="The original TXT file is not available.")
+
     try:
-        raw = original_path.read_bytes()
+        stored = get_document_file(document_source=source, file_role="original")
+        if stored is None:
+            raise HTTPException(status_code=404, detail="The original TXT file is not available in PostgreSQL.")
+        raw = stored["file_data"]
         try:
             content = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             content = raw.decode("utf-16")
         return {"source": source, "content": content}
+    except HTTPException:
+        raise
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="The TXT file encoding is not supported for editing.")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"TXT content retrieval failed: {exc}") from exc
 
 
 @router.patch("/documents/{source}/text")
 def update_document_text(source: str, request: dict, vector_store=Depends(get_vector_store)):
-    """Replace a TXT file's content and re-index only that document."""
+    """Update the TXT BYTEA original and re-index that document."""
     if Path(source).name != source or Path(source).suffix.lower() != ".txt":
         raise HTTPException(status_code=400, detail="Only TXT documents can be edited.")
     content = request.get("content")
     if not isinstance(content, str) or not content.strip():
         raise HTTPException(status_code=400, detail="Document content cannot be empty.")
-
-    source_dir = Path(settings.text_dir).resolve()
-    original_path = (source_dir / source).resolve()
-    if original_path.parent != source_dir:
-        raise HTTPException(status_code=400, detail="Invalid document path.")
     if not vector_store.document_exists(source):
         raise HTTPException(status_code=404, detail="Document is not indexed.")
-    if not original_path.is_file():
-        raise HTTPException(status_code=404, detail="The original TXT file is not available.")
 
-    previous_content = original_path.read_bytes()
-    staging_path = original_path.with_name(original_path.name + ".editing")
+    previous = get_document_file(document_source=source, file_role="original")
+    if previous is None:
+        raise HTTPException(status_code=404, detail="The original TXT file is not available in PostgreSQL.")
+
+    updated_bytes = content.encode("utf-8")
     try:
-        staging_path.write_text(content, encoding="utf-8", newline="")
-        staging_path.replace(original_path)
-        result = ingest_text_file(original_path)
+        result = ingest_text_bytes(updated_bytes, source)
+        store_document_file(
+            document_source=source,
+            file_role="original",
+            filename=previous["filename"],
+            file_extension=previous["file_extension"],
+            mime_type=previous["mime_type"] or "text/plain; charset=utf-8",
+            file_data=updated_bytes,
+        )
         return {
             "source": source,
             "result": "updated",
             "chunks_created": result.get("chunks_created"),
-            "message": "TXT content updated and re-indexed successfully.",
+            "message": "TXT content updated in PostgreSQL and re-indexed successfully.",
+            "storage": "postgresql_bytea",
         }
     except Exception as exc:
+        restore_errors = []
         try:
-            original_path.write_bytes(previous_content)
+            store_document_file(
+                document_source=source,
+                file_role="original",
+                filename=previous["filename"],
+                file_extension=previous["file_extension"],
+                mime_type=previous["mime_type"],
+                file_data=previous["file_data"],
+            )
         except Exception as restore_exc:
-            raise HTTPException(status_code=500, detail=f"TXT update failed ({exc}); restoring the original file also failed ({restore_exc}).") from exc
-        raise HTTPException(status_code=500, detail=f"TXT update failed; original file was restored: {exc}") from exc
-    finally:
-        if staging_path.exists():
-            staging_path.unlink()
+            restore_errors.append(f"BYTEA restore failed: {restore_exc}")
+        try:
+            ingest_text_bytes(previous["file_data"], source)
+        except Exception as restore_exc:
+            restore_errors.append(f"index restore failed: {restore_exc}")
+        if restore_errors:
+            raise HTTPException(
+                status_code=500,
+                detail=f"TXT update failed ({exc}); " + "; ".join(restore_errors),
+            ) from exc
+        raise HTTPException(
+            status_code=500,
+            detail=f"TXT update failed; previous database file and index were restored: {exc}",
+        ) from exc
 
 
 @router.get("/documents/{source}/download")
 def download_document(source: str, vector_store=Depends(get_vector_store)):
-    """Download the original uploaded document."""
+    """Download the original document; PDF/DOCX/TXT bytes come from PostgreSQL."""
     if Path(source).name != source or Path(source).suffix.lower() not in {".pdf", ".docx", ".txt", ".md"}:
         raise HTTPException(status_code=400, detail="Invalid document source name.")
     try:
@@ -864,68 +745,63 @@ def download_document(source: str, vector_store=Depends(get_vector_store)):
 
         suffix = Path(source).suffix.lower()
         if suffix == ".pdf":
-            source_dir = Path(settings.pdf_dir).resolve()
             media_type = "application/pdf"
         elif suffix == ".docx":
-            source_dir = Path(settings.docx_dir).resolve()
             media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif suffix == ".txt":
+            media_type = "text/plain; charset=utf-8"
+        else:
+            media_type = "text/markdown; charset=utf-8"
+
+        if suffix in {".pdf", ".docx", ".txt"}:
+            stored = get_document_file(document_source=source, file_role="original")
+            if stored is None:
+                raise HTTPException(status_code=404, detail="The original document is not available in PostgreSQL.")
+            payload = stored["file_data"]
         else:
             source_dir = Path(settings.text_dir).resolve()
-            media_type = "text/markdown; charset=utf-8" if suffix == ".md" else "text/plain; charset=utf-8"
+            original_path = (source_dir / source).resolve()
+            if original_path.parent != source_dir or not original_path.is_file():
+                raise HTTPException(status_code=404, detail="The Markdown original is not available on disk.")
+            payload = original_path.read_bytes()
 
-        original_path = (source_dir / source).resolve()
-        if original_path.parent != source_dir or not original_path.is_file():
-            raise HTTPException(
-                status_code=404,
-                detail="The original uploaded document is not available on disk.",
-            )
-
-        return FileResponse(path=str(original_path), media_type=media_type, filename=source)
+        from urllib.parse import quote
+        headers = {
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(source)}"
+        }
+        return Response(content=payload, media_type=media_type, headers=headers)
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Document download failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Document download failed: {exc}") from exc
 
 
 @router.get("/documents/{source}/view")
 def view_document(source: str, vector_store=Depends(get_vector_store)):
-    """Open a PDF or a DOCX page-view companion inline; #page=N selects a page."""
+    """Open PDF originals or DOCX view_pdf companions directly from PostgreSQL."""
     if Path(source).name != source or Path(source).suffix.lower() not in {".pdf", ".docx"}:
         raise HTTPException(status_code=400, detail="Only PDF and DOCX sources can be viewed.")
-
     try:
         if not vector_store.document_exists(source):
             raise HTTPException(status_code=404, detail="Document is not indexed.")
 
         suffix = Path(source).suffix.lower()
-        if suffix == ".pdf":
-            source_dir = Path(settings.pdf_dir).resolve()
-            view_path = (source_dir / source).resolve()
-            allowed_parent = source_dir
-            error_detail = "The original PDF document is not available on disk."
-        else:
-            source_dir = Path(settings.docx_dir).resolve()
-            original_path = (source_dir / source).resolve()
-            if original_path.parent != source_dir or not original_path.is_file():
-                raise HTTPException(status_code=404, detail="The original DOCX document is not available on disk.")
-            # Older indexed DOCX files may predate retained companions. Create
-            # the companion on first view without re-indexing or duplicating chunks.
-            view_path = docx_page_view_path(original_path)
-            if not view_path.is_file():
-                view_path = create_docx_page_view(original_path)
-            allowed_parent = (source_dir / ".page_views").resolve()
-            error_detail = "The DOCX page-view PDF is not available."
-
-        if view_path.parent != allowed_parent or not view_path.is_file():
-            raise HTTPException(status_code=404, detail=error_detail)
+        role = "original" if suffix == ".pdf" else "view_pdf"
+        stored = get_document_file(document_source=source, file_role=role)
+        if stored is None:
+            label = "PDF original" if suffix == ".pdf" else "DOCX page-view PDF companion"
+            raise HTTPException(status_code=404, detail=f"The {label} is not available in PostgreSQL.")
 
         from urllib.parse import quote
-        headers = {"Content-Disposition": f"inline; filename*=UTF-8''{quote(view_path.name)}"}
-        return FileResponse(path=str(view_path), media_type="application/pdf", headers=headers)
+        view_filename = stored.get("filename") or (source if suffix == ".pdf" else source + ".pdf")
+        headers = {
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(view_filename)}"
+        }
+        return Response(content=stored["file_data"], media_type="application/pdf", headers=headers)
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Document view failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Document view failed: {exc}") from exc
 
 
 @router.delete("/documents/{source}")

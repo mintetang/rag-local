@@ -36,6 +36,77 @@ def _index_pages(pages: list[dict], source: str) -> dict:
     }
 
 
+def ingest_pdf_bytes(file_data: bytes, source_name: str) -> dict:
+    """Index a PDF supplied as bytes, using only a temporary processing file."""
+    if not isinstance(file_data, bytes) or not file_data:
+        raise ValueError("PDF document is empty.")
+    if Path(source_name).name != source_name or Path(source_name).suffix.lower() != ".pdf":
+        raise ValueError("A valid PDF filename is required.")
+    if not file_data.startswith(b"%PDF-"):
+        raise ValueError("The supplied content does not appear to be a valid PDF.")
+
+    with tempfile.TemporaryDirectory(prefix="rag_pdf_") as work_dir:
+        temp_pdf = Path(work_dir) / source_name
+        temp_pdf.write_bytes(file_data)
+        pages = load_pdf(temp_pdf)
+    return _index_pages(pages, source_name)
+
+
+def _decode_text_bytes(file_data: bytes) -> str:
+    if not file_data:
+        raise ValueError("Uploaded text document is empty.")
+    try:
+        text = file_data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = file_data.decode("utf-16")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Text file must use UTF-8 or UTF-16 encoding.") from exc
+    if not text.strip():
+        raise ValueError("No extractable text found in the uploaded document.")
+    return text
+
+
+def ingest_text_bytes(file_data: bytes, source_name: str) -> dict:
+    """Index TXT/Markdown bytes directly, without creating a permanent file."""
+    suffix = Path(source_name).suffix.lower()
+    if Path(source_name).name != source_name or suffix not in {".txt", ".md"}:
+        raise ValueError("A valid TXT or Markdown filename is required.")
+    text = _decode_text_bytes(file_data)
+    pages = [{"source": source_name, "page": 0, "text": text}]
+    result = _index_pages(pages, source_name)
+    result["pages_extracted"] = None
+    result["content_type"] = "markdown" if suffix == ".md" else "text"
+    return result
+
+
+def ingest_docx_bytes(file_data: bytes, source_name: str) -> tuple[dict, bytes]:
+    """Convert and index DOCX bytes in temporary storage; return companion PDF bytes.
+
+    The returned PDF is intended to be stored in PostgreSQL as file_role='view_pdf'.
+    No persistent DOCX or .page_views file is created by this function.
+    """
+    if not isinstance(file_data, bytes) or not file_data:
+        raise ValueError("DOCX document is empty.")
+    if Path(source_name).name != source_name or Path(source_name).suffix.lower() != ".docx":
+        raise ValueError("A valid DOCX filename is required.")
+
+    with tempfile.TemporaryDirectory(prefix="rag_docx_") as work_dir:
+        work_path = Path(work_dir)
+        temp_docx = work_path / source_name
+        temp_docx.write_bytes(file_data)
+        converted_pdf = _convert_docx_to_pdf(temp_docx, work_path)
+        if not converted_pdf.is_file() or converted_pdf.stat().st_size == 0:
+            raise RuntimeError("DOCX page-view conversion produced an empty PDF.")
+        companion_data = converted_pdf.read_bytes()
+        pages = load_pdf(converted_pdf, source_name=source_name)
+
+    result = _index_pages(pages, source_name)
+    result["conversion"] = "LibreOffice DOCX-to-PDF (temporary page-view companion)"
+    result["page_view_pdf"] = f"{source_name}.pdf"
+    return result, companion_data
+
+
 def ingest_pdf(pdf_path: str | Path) -> dict:
     pdf_path = Path(pdf_path)
 
@@ -185,20 +256,7 @@ def ingest_text_file(text_path: str | Path) -> dict:
         raise ValueError("Only TXT and Markdown files are supported by this ingestion function.")
 
     raw = text_path.read_bytes()
-    if not raw:
-        raise ValueError("Uploaded text document is empty.")
-
-    # Handle common Unicode encodings while preferring UTF-8 (including BOM).
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            text = raw.decode("utf-16")
-        except UnicodeDecodeError as exc:
-            raise ValueError("Text file must use UTF-8 or UTF-16 encoding.") from exc
-
-    if not text.strip():
-        raise ValueError("No extractable text found in the uploaded document.")
+    text = _decode_text_bytes(raw)
 
     # The database page column is NOT NULL; use 0 as the non-paginated sentinel.
     # The QA layer treats page=0 as a text-file chunk, not a PDF page.
