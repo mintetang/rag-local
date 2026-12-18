@@ -5,6 +5,13 @@ import {
   Pencil, Menu, MoreVertical, CheckCircle2, AlertCircle, File, Search,
 } from "lucide-react";
 import { api } from "./api";
+import AppShell from "./app/AppShell";
+import AppHeader from "./components/layout/AppHeader";
+import MobileBottomNav from "./components/layout/MobileBottomNav";
+import Sidebar from "./components/layout/Sidebar";
+import HomePage from "./pages/HomePage";
+import FavoritesPage from "./pages/FavoritesPage";
+import CreateTextDocumentPage from "./pages/CreateTextDocumentPage";
 import "./App.css";
 
 function renderInlineMarkdown(text, keyPrefix = "md") {
@@ -459,10 +466,10 @@ export default function App() {
     }
   }
 
-  function startNewChat() {
-    if (busy) return;
+  function startNewChat(source = "") {
+    if (busy || historyLoading) return;
     setCurrentConversationId(null);
-    setSelectedSource("");
+    setSelectedSource(source);
     setRecentlyUploadedSources([]);
     setMessages([]);
     setSelectedChatTask("");
@@ -470,6 +477,23 @@ export default function App() {
     setTab("chat");
     setMobileNavOpen(false);
     setError("");
+  }
+
+  async function askQuestionAboutDocument(source) {
+    if (!source || busy || historyLoading) return;
+    closeDocumentDetails();
+    startNewChat(source);
+    setHistoryLoading(true);
+    try {
+      const conversation = await api.createConversation();
+      if (!conversation?.id) throw new Error("The new conversation did not return an ID.");
+      setCurrentConversationId(conversation.id);
+      await refreshConversations();
+    } catch (err) {
+      setError(`Could not create a new document conversation: ${err.message}`);
+    } finally {
+      setHistoryLoading(false);
+    }
   }
 
   async function renameConversation(conversation) {
@@ -570,12 +594,12 @@ export default function App() {
     if (!content.trim()) {
       if (dedicated) setCreatedDocumentError("Enter document content before saving.");
       else setError("Please paste or type some text before uploading.");
-      return;
+      return false;
     }
     if (uploading) {
       if (dedicated) setCreatedDocumentError("Another upload is already in progress. Please wait for it to finish.");
       else setError("Another upload is already in progress. Please wait for it to finish.");
-      return;
+      return false;
     }
 
     const now = new Date();
@@ -641,6 +665,7 @@ export default function App() {
           content: `Uploaded and indexed: ${name}${chunks != null ? ` (${chunks} chunks)` : ""}`,
         }]);
       }
+      return true;
     } catch (err) {
       const message = err?.message || "Text upload failed for an unknown reason.";
       setUploadItems((current) => current.map((entry) => entry.id === itemId
@@ -650,6 +675,7 @@ export default function App() {
         setCreatedDocumentError(`Could not save and index the text document: ${message}`);
         setCreatedDocumentProgress("");
       } else setError(`Text upload failed: ${message}`);
+      return false;
     } finally {
       setUploading(false);
     }
@@ -681,7 +707,12 @@ export default function App() {
     setCreatedDocumentError("");
     setCreatedDocumentSuccess(null);
     try {
-      await uploadPastedText({ dedicated: true, content, filename, categoryId: createdDocumentCategory });
+      const saved = await uploadPastedText({ dedicated: true, content, filename, categoryId: createdDocumentCategory });
+      if (saved) {
+        setCreatedDocumentTitle("");
+        setCreatedDocumentText("");
+        setCreatedDocumentCategory(String(categories.find((category) => category.name === "General")?.id ?? categories[0]?.id ?? ""));
+      }
     } finally {
       createdTextSaveRef.current = false;
       setCreatedDocumentSaving(false);
@@ -690,7 +721,7 @@ export default function App() {
 
   async function ask() {
     const typedQuestion = text.trim();
-    if (busy) return;
+    if (busy || historyLoading) return;
     if (!typedQuestion && selectedChatTask !== "summarize") {
       setError(selectedChatTask === "find"
         ? "Enter the information you want to find."
@@ -971,174 +1002,262 @@ export default function App() {
   const pageTitle = ({ home: "Home", chat: "General AI Chat", upload: "Upload Documents", createText: "Create Text Documents", docs: "Search Documents", favorites: "Favorites" })[tab] || "Home";
 
   return (
-    <div className="shell">
-      {mobileNavOpen && <button className="navScrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
-      <aside className={`sidebar ${mobileNavOpen ? "sidebarOpen" : ""}`}>
-        <div className="brand">
-          <span className="brandicon"><Sparkles /></span>
-          <div><b>Local RAG</b><small>Document Intelligence</small></div>
-          <button className="mobileClose" onClick={() => setMobileNavOpen(false)} aria-label="Close navigation"><X size={18} /></button>
-        </div>
+    <AppShell
+      sidebar={<Sidebar
+        mobileNavOpen={mobileNavOpen}
+        onCloseMobileNav={() => setMobileNavOpen(false)}
+        tab={tab}
+        startNewChat={() => startNewChat()}
+        selectTab={selectTab}
+        openSearch={openSearch}
+        refreshConversations={refreshConversations}
+        conversations={conversations}
+        currentConversationId={currentConversationId}
+        historyLoading={historyLoading}
+        busy={busy}
+        openConversation={openConversation}
+        renameConversation={renameConversation}
+        removeConversation={removeConversation}
+        refresh={refresh}
+        docs={docs}
+        openDocumentDetails={openDocumentDetails}
+        health={health}
+        onOpenSettings={() => setSettings(true)}
+      />}
+      header={<AppHeader
+        pageTitle={pageTitle}
+        health={health}
+        onOpenNavigation={() => setMobileNavOpen(true)}
+        onOpenSettings={() => setSettings(true)}
+      />}
+      mobileBottomNav={<MobileBottomNav
+        tab={tab}
+        selectTab={selectTab}
+        openSearch={openSearch}
+        onOpenMore={() => setMobileNavOpen(true)}
+      />}
+      overlays={(
+        <>
+          <input hidden type="file" multiple
+            accept=".pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,text/plain,.md,text/markdown"
+            ref={fileRef}
+            onChange={(event) => { uploadFiles(event.target.files); event.target.value = ""; }} />
 
-        <button className="newchat" onClick={startNewChat}>
-          <Plus size={17} /> New chat
-        </button>
-        <button className={tab === "home" ? "nav active" : "nav"} onClick={() => selectTab("home")}>
-          <Sparkles size={17} /> Home
-        </button>
-        <button className={tab === "docs" ? "nav active" : "nav"} onClick={openSearch}>
-          <Search size={17} /> Search Documents
-        </button>
-        <button className={tab === "chat" ? "nav active" : "nav"} onClick={() => selectTab("chat")}>
-          <MessageSquare size={17} /> Chat
-        </button>
-        <button className={tab === "createText" ? "nav active" : "nav"} onClick={() => selectTab("createText")}>
-          <FileText size={17} /> Create Text Documents
-        </button>
-        <button className={tab === "upload" ? "nav active" : "nav"} onClick={() => selectTab("upload")}>
-          <FileUp size={17} /> Upload
-        </button>
+          {error && <div className="errorToast"><span>{error}</span><button onClick={() => setError("")}><X size={15} /></button></div>}
 
-        <div className="kbtitle historyTitle">
-          Conversation history
-          <button onClick={refreshConversations} title="Refresh conversations"><RefreshCw size={14} /></button>
-        </div>
-        <div className="conversationList">
-          {conversations.length ? conversations.map((conversation) => (
-            <div
-              className={`conversationItem ${currentConversationId === conversation.id ? "selected" : ""}`}
-              key={conversation.id}
-            >
-              <button
-                className="conversationOpen"
-                title={conversation.title}
-                onClick={() => openConversation(conversation.id)}
-                disabled={historyLoading || busy}
-              >
-                <MessageSquare size={14} />
-                <span>{conversation.title || "Untitled conversation"}</span>
-              </button>
-              <div className="conversationActions">
-                <button title="Rename conversation" aria-label="Rename conversation"
-                  onClick={() => renameConversation(conversation)}><Pencil size={13} /></button>
-                <button title="Delete conversation" aria-label="Delete conversation"
-                  onClick={() => removeConversation(conversation)}><Trash2 size={13} /></button>
+          {selectedDocument && (
+            <div className="overlay documentDetailOverlay" onClick={closeDocumentDetails}>
+              <div className="modal documentDetailModal" role="dialog" aria-modal="true"
+                aria-labelledby="documentDetailTitle" onClick={(event) => event.stopPropagation()}>
+                <div className="modalhead">
+                  <div><h2 id="documentDetailTitle">Document details</h2><p>{selectedDocument}</p></div>
+                  <button onClick={closeDocumentDetails} aria-label="Close document details"><X /></button>
+                </div>
+                <div className="documentDetailMeta">
+                  <div><small>File type</small><b>{selectedDocument.includes(".") ? selectedDocument.split(".").pop().toUpperCase() : "Unknown"}</b></div>
+                  <div><small>Indexed chunks</small><b>{documentContent?.chunk_count ?? docs.find((doc) => (doc.source || doc.name) === selectedDocument)?.chunks ?? "–"}</b></div>
+                </div>
+                <div className="documentDetailActions">
+                  <button className="secondary" type="button" onClick={() => renameDocument(selectedDocument)}><Pencil size={15} /> Rename</button>
+                  {selectedDocument.toLowerCase().endsWith(".txt") && (
+                    <button className="secondary" type="button" onClick={() => startEditingDocumentText(selectedDocument)} disabled={documentEditLoading || documentEditSaving}>
+                      {documentEditLoading ? <LoaderCircle className="spin" size={15} /> : <Pencil size={15} />}
+                      Edit TXT
+                    </button>
+                  )}
+                  { /\.(pdf|docx|txt|md)$/i.test(selectedDocument) && <a className="download" href={api.documentDownloadUrl(selectedDocument)} download={selectedDocument}><Download size={15} /> Download original</a> }
+                  {selectedDocument.toLowerCase().endsWith(".pdf") && <a className="download" href={api.documentViewUrl(selectedDocument, 1)} target="_blank" rel="noopener noreferrer"><BookOpen size={15} /> View PDF</a>}
+                  <button className="secondary" type="button" onClick={() => askQuestionAboutDocument(selectedDocument)} disabled={busy || historyLoading}>
+                    <MessageSquare size={15} /> Ask Question
+                  </button>
+                  <button className="delete" type="button" onClick={() => requestDocumentDelete(selectedDocument)} disabled={Boolean(deletingSource)}>
+                    <Trash2 size={15} /> Delete
+                  </button>
+                </div>
+                {documentEditError && <p className="documentPreviewError">{documentEditError}</p>}
+                {documentEditMode ? (
+                  <section className="documentPreview" aria-label="Edit TXT document content">
+                    <div className="documentPreviewHeader">
+                      <div><b>Edit TXT content</b><small>Save to update and re-index this TXT document.</small></div>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, margin: "8px 0" }}>
+                      <button className="secondary" type="button" onClick={cancelEditingDocumentText} disabled={documentEditSaving}>Cancel</button>
+                      <button className="primary" type="button" onClick={saveDocumentText}
+                        disabled={documentEditSaving || !documentEditText.trim()}>
+                        {documentEditSaving ? <><LoaderCircle className="spin" size={15} /> Saving and indexing…</> : "Save changes"}
+                      </button>
+                    </div>
+                    <textarea value={documentEditText}
+                      onChange={(event) => setDocumentEditText(event.target.value)}
+                      disabled={documentEditSaving} aria-label="TXT document content"
+                      style={{ width: "100%", height: "min(38vh, 280px)", minHeight: 160, maxHeight: "45vh", resize: "vertical", boxSizing: "border-box", padding: 12, border: "1px solid var(--border, #d9dee7)", borderRadius: 8, background: "var(--panel, #fff)", color: "inherit", fontSize: 13, lineHeight: 1.45, fontFamily: "Consolas, 'Courier New', monospace" }} />
+                  </section>
+                ) : (
+                  <>
+                    <div className="documentPreviewHeader">
+                      <div><b>Extracted content preview</b><small>Read-only view of the text indexed for this document</small></div>
+                      {documentContent && <span>{documentContent.chunks?.length ?? 0} chunks</span>}
+                    </div>
+                    <div className="documentPreview" aria-live="polite">
+                      {documentContentLoading ? (
+                        <p className="documentPreviewState"><LoaderCircle className="spin" size={15} /> Loading indexed content…</p>
+                      ) : documentContentError ? (
+                        <p className="documentPreviewError">{documentContentError}</p>
+                      ) : documentContent?.chunks?.length ? (
+                        documentContent.chunks.map((chunk, index) => {
+                          const chunkText = getChunkText(chunk);
+                          const page = chunk?.page ?? chunk?.page_number;
+                          return <article className="previewChunk" key={chunk?.id || chunk?.chunk_id || `${selectedDocument}-${index}`}>
+                            <div className="previewChunkHeader"><b>Chunk {index + 1}</b>{page != null && <span>Page {page}</span>}</div>
+                            <p>{chunkText || "Text content is not available in the returned chunk fields."}</p>
+                          </article>;
+                        })
+                      ) : documentContent ? (
+                        <p className="documentPreviewState">No indexed text chunks were returned for this document.</p>
+                      ) : (
+                        <p className="documentPreviewState">Document content has not been loaded.</p>
+                      )}
+                    </div>
+                  </>
+                )}
+                <div className="modalfoot">
+                  <button className="secondary" type="button" onClick={() => openDocumentDetails(selectedDocument)}><RefreshCw size={14} /> Refresh preview</button>
+                  <button className="primary" type="button" onClick={closeDocumentDetails}>Close</button>
+                </div>
               </div>
             </div>
-          )) : <div className="miniDoc">No conversations yet.</div>}
-        </div>
+          )}
 
-        <div className="kbtitle">
-          Knowledge base
-          <button onClick={refresh} title="Refresh documents"><RefreshCw size={14} /></button>
-        </div>
-        <div className="miniDocs">
-          {docs.map((doc, index) => {
-            const source = doc.source || doc.name || "Untitled document";
-            return (
-              <button
-                className="miniDoc miniDocButton"
-                key={doc.source || doc.name || index}
-                type="button"
-                onClick={() => openDocumentDetails(source)}
-                title={`View details for ${source}`}
-                aria-label={`View details for ${source}`}
-              >
-                <FileText size={14} />
-                <span>{source}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="sidebottom">
-          <i className={health?.status === "ok" ? "dot online" : "dot"} />
-          {health?.status === "ok" ? "Backend connected" : "Backend offline"}
-          <button title="Settings" onClick={() => setSettings(true)}><Settings size={16} /></button>
-        </div>
-      </aside>
-
-      <main>
-        <header>
-          <div className="headerTitle"><button className="menuBtn" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={19} /></button>
-          <strong>{pageTitle}</strong></div>
-          <span className="badge"><Sparkles size={13} /> Local AI</span>
-          <div className="headerRight">
-            <span className={health?.status === "ok" ? "connected" : "disconnected"}>
-              <Activity size={14} /> {health?.status === "ok" ? "Connected" : "Offline"}
-            </span>
-            <button className="settingsBtn" onClick={() => setSettings(true)}>
-              <Settings size={15} /> Settings
-            </button>
-          </div>
-        </header>
-
-        {tab === "home" ? (
-          <section className="homePage">
-            <div className="homeIntro">
-              <span className="homeEyebrow">LOCAL DOCUMENT INTELLIGENCE</span>
-              <h1>What would you like to do?</h1>
-              <p>Search your knowledge base, add documents, or ask a question.</p>
+          {successNotice && (
+            <div className="successToast" role="status" aria-live="polite">
+              <CheckCircle2 size={16} />
+              <span>{successNotice}</span>
+              <button type="button" onClick={() => setSuccessNotice("")} aria-label="Dismiss success message"><X size={15} /></button>
             </div>
-            <div className="taskGrid">
-              <button className="taskCard" onClick={openSearch}>
-                <span className="taskIcon"><Search size={20} /></span>
-                <span><b>Search Documents</b><small>Find information across your indexed files.</small></span>
-              </button>
-              <button className="taskCard" onClick={() => selectTab("upload")}>
-                <span className="taskIcon"><FileUp size={20} /></span>
-                <span><b>Upload Documents</b><small>Add PDF, DOCX, TXT, or Markdown files.</small></span>
-              </button>
-              <button className="taskCard" onClick={() => selectTab("createText")}>
-                <span className="taskIcon"><FileText size={20} /></span>
-                <span><b>Create Text Documents</b><small>Write or paste text and index it as a TXT document.</small></span>
-              </button>
-              <button className="taskCard" onClick={() => selectTab("chat")}>
-                <span className="taskIcon"><MessageSquare size={20} /></span>
-                <span><b>General AI Chat</b><small>Ask questions in the existing document grounded chat.</small></span>
-              </button>
+          )}
+
+          {deleteTarget && (
+            <div className="overlay deleteConfirmOverlay" onClick={() => !deletingSource && setDeleteTarget(null)}>
+              <div className="modal deleteConfirmModal" role="alertdialog" aria-modal="true"
+                aria-labelledby="deleteDocumentTitle" aria-describedby="deleteDocumentDescription"
+                onClick={(event) => event.stopPropagation()}>
+                <div className="modalhead">
+                  <div><h2 id="deleteDocumentTitle">Delete document?</h2><p>This action cannot be undone.</p></div>
+                  <button type="button" onClick={() => setDeleteTarget(null)} disabled={Boolean(deletingSource)}
+                    aria-label="Close delete confirmation"><X /></button>
+                </div>
+                <div className="deleteConfirmBody">
+                  <b>{deleteTarget}</b>
+                  <p id="deleteDocumentDescription">
+                    This permanently removes the document's indexed content and the original uploaded file
+                    from your local knowledge base.
+                  </p>
+                </div>
+                <div className="modalfoot">
+                  <button className="secondary" type="button" onClick={() => setDeleteTarget(null)} disabled={Boolean(deletingSource)}>Cancel</button>
+                  <button className="deleteConfirmButton" type="button" onClick={confirmDocumentDelete} disabled={Boolean(deletingSource)}>
+                    {deletingSource ? <><LoaderCircle className="spin" size={15} /> Deleting…</> : <><Trash2 size={15} /> Confirm Delete</>}
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="homeStatus"><i className={health?.status === "ok" ? "dot online" : "dot"} />{health?.status === "ok" ? "Backend connected" : "Backend offline"}<span>{docs.length} indexed {docs.length === 1 ? "document" : "documents"}</span></div>
-          </section>
-        ) : tab === "createText" ? (
-          <section className="docpage createTextPage">
-            <div className="heading createTextHeading">
-              <div><h1>Create Text Document</h1><p>Write or paste content, choose a category, and add it to your indexed documents.</p></div>
-              <button type="button" className="secondary" onClick={() => selectTab("home")}>Back to Home</button>
+          )}
+
+          {categoryManagerOpen && (
+            <div className="overlay categoryManagerOverlay" onClick={() => !categoryBusy && setCategoryManagerOpen(false)}>
+              <div className="modal categoryManagerModal" role="dialog" aria-modal="true" aria-labelledby="categoryManagerTitle"
+                onClick={(event) => event.stopPropagation()}>
+                <div className="modalhead">
+                  <div><h2 id="categoryManagerTitle">Manage document categories</h2><p>Each document has exactly one category. Categories in use cannot be deleted.</p></div>
+                  <button type="button" onClick={() => setCategoryManagerOpen(false)} disabled={categoryBusy} aria-label="Close category manager"><X /></button>
+                </div>
+                <form onSubmit={saveCategory} className="categoryForm">
+                  <label>{editingCategoryId == null ? "New category name" : "Rename category"}
+                    <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} maxLength={100} required placeholder="e.g. Research" />
+                  </label>
+                  <label>Description (optional)
+                    <input value={categoryDescription} onChange={(event) => setCategoryDescription(event.target.value)} maxLength={500} placeholder="Brief description" />
+                  </label>
+                  <div className="modalfoot">
+                    {editingCategoryId != null && <button className="secondary" type="button" onClick={() => { setEditingCategoryId(null); setCategoryName(""); setCategoryDescription(""); }}>Cancel edit</button>}
+                    <button className="primary" type="submit" disabled={categoryBusy || !categoryName.trim()}>{categoryBusy ? "Saving…" : editingCategoryId == null ? "Add category" : "Save changes"}</button>
+                  </div>
+                </form>
+                {categoryError && <p className="categoryManagerError" role="alert">{categoryError}</p>}
+                <div className="categoryManagerList">
+                  {categories.map((category) => (
+                    <div className="categoryManagerItem" key={category.id}>
+                      <div><b>{category.name}</b><small>{category.description || "No description"} · {category.document_count ?? 0} document(s)</small></div>
+                      <div>
+                        <button type="button" className="iconButton" title={`Edit ${category.name}`} onClick={() => beginEditCategory(category)}><Pencil size={15} /></button>
+                        <button type="button" className="iconButton" title={`Delete ${category.name}`} disabled={categoryBusy || Number(category.document_count) > 0} onClick={() => removeCategory(category)}><Trash2 size={15} /></button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
-            <div className="createTextForm">
-              <label className="createTextField">
-                <span>Document title</span>
-                <input type="text" value={createdDocumentTitle} onChange={(event) => { setCreatedDocumentTitle(event.target.value); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); }} placeholder="e.g. Meeting Notes" disabled={createdDocumentSaving} />
-                <small>The document will be saved with a .txt extension.</small>
-              </label>
-              <label className="createTextField">
-                <span>Document content</span>
-                <textarea value={createdDocumentText} onChange={(event) => { setCreatedDocumentText(event.target.value); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); }} placeholder="Type or paste your text here…" disabled={createdDocumentSaving} />
-              </label>
-              <label className="createTextField">
-                <span>Category</span>
-                <select value={createdDocumentCategory} onChange={(event) => setCreatedDocumentCategory(event.target.value)} disabled={categoriesLoading || Boolean(categoryLoadError) || createdDocumentSaving}>
-                  {categoriesLoading ? <option value="">Loading categories…</option> : categories.length === 0 ? <option value="">No categories available</option> : categories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
-                </select>
-                {categoryLoadError ? <small className="createTextError">{categoryLoadError} <button type="button" className="textButton" onClick={refresh}>Retry</button></small> : categoriesLoading ? <small>Loading your document categories…</small> : <small>General is selected by default when available.</small>}
-              </label>
-              {createdDocumentError && <p className="createTextError" role="alert">{createdDocumentError}</p>}
-              {createdDocumentSaving && <p className="createTextProgress" role="status"><LoaderCircle className="spin" size={16} /> {createdDocumentProgress || "Saving and indexing document…"}</p>}
-              {createdDocumentSuccess && <div className="createTextSuccess" role="status"><CheckCircle2 size={17} /><span>{createdDocumentSuccess.message}</span><button type="button" className="textButton" onClick={() => openDocumentDetails(createdDocumentSuccess.source)}>Open document</button></div>}
-              <div className="createTextActions">
-                <button type="button" className="secondary" disabled={createdDocumentSaving || (!createdDocumentTitle && !createdDocumentText && !createdDocumentError && !createdDocumentSuccess)} onClick={() => { setCreatedDocumentTitle(""); setCreatedDocumentText(""); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); setCreatedDocumentProgress(""); }}>Clear</button>
-                <button type="button" className="primary" onClick={saveCreatedTextDocument} disabled={createdDocumentSaving || uploading || categoriesLoading || Boolean(categoryLoadError)}>
-                  {createdDocumentSaving ? <><LoaderCircle className="spin" size={15} /> Saving &amp; indexing…</> : "Save & Index Document"}
+          )}
+
+          {settings && (
+            <div className="overlay" onClick={() => setSettings(false)}>
+              <div className="modal" onClick={(event) => event.stopPropagation()}>
+                <div className="modalhead">
+                  <div><h2>Retrieval settings</h2><p>Applied to your next question.</p></div>
+                  <button onClick={() => setSettings(false)} aria-label="Close settings"><X /></button>
+                </div>
+                <div className="setting">
+                  <div><b>Top-K chunks</b><small>Maximum chunks to retrieve</small></div>
+                  <input type="number" min="1" max="50" value={topK}
+                    onChange={(event) => setTopK(Math.min(50, Math.max(1, Number(event.target.value))))} />
+                </div>
+                <div className="setting vertical">
+                  <b>Minimum similarity</b><small>Filter lower relevance chunks</small>
+                  <div className="range">
+                    <input type="range" min="0" max="1" step="0.05" value={threshold}
+                      onChange={(event) => setThreshold(Number(event.target.value))} />
+                    <output>{threshold.toFixed(2)}</output>
+                  </div>
+                </div>
+                <button className="secondary settingsCategoryButton" type="button" onClick={() => { setSettings(false); setCategoryError(""); setCategoryManagerOpen(true); }}>
+                  <Settings size={15} /> Manage categories
                 </button>
+                <div className="modalfoot">
+                  <button className="secondary" onClick={() => { setTopK(5); setThreshold(0.3); }}>Reset defaults</button>
+                  <button className="primary" onClick={() => setSettings(false)}>Done</button>
+                </div>
               </div>
             </div>
-          </section>
+          )}
+        </>
+      )}
+    >
+        {tab === "home" ? (
+          <HomePage openSearch={openSearch} selectTab={selectTab} health={health} documentCount={docs.length} />
+        ) : tab === "createText" ? (
+          <CreateTextDocumentPage
+            createdDocumentTitle={createdDocumentTitle}
+            onTitleChange={(event) => { setCreatedDocumentTitle(event.target.value); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); }}
+            createdDocumentText={createdDocumentText}
+            onTextChange={(event) => { setCreatedDocumentText(event.target.value); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); }}
+            createdDocumentCategory={createdDocumentCategory}
+            onCategoryChange={(event) => setCreatedDocumentCategory(event.target.value)}
+            categoriesLoading={categoriesLoading}
+            categoryLoadError={categoryLoadError}
+            categories={categories}
+            onRetryCategories={refresh}
+            createdDocumentError={createdDocumentError}
+            createdDocumentSaving={createdDocumentSaving}
+            createdDocumentProgress={createdDocumentProgress}
+            createdDocumentSuccess={createdDocumentSuccess}
+            onOpenDocument={openDocumentDetails}
+            onClear={() => { setCreatedDocumentTitle(""); setCreatedDocumentText(""); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); setCreatedDocumentProgress(""); }}
+            onSave={saveCreatedTextDocument}
+            uploading={uploading}
+            onBackHome={() => selectTab("home")}
+          />
         ) : tab === "favorites" ? (
-          <section className="docpage favoritesPage">
-            <div className="heading"><div><h1>Favorites</h1><p>Favorite documents will appear here.</p></div></div>
-            <div className="emptyState"><FileText size={24} /><b>No favorites yet</b><p>Document favorites are not available in this version.</p><button className="secondary" onClick={() => selectTab("docs")}>Browse documents</button></div>
-          </section>
+          <FavoritesPage selectTab={selectTab} />
         ) : tab === "upload" ? (
           <section className="docpage">
             <div className="heading">
@@ -1304,7 +1423,7 @@ export default function App() {
             <div className="chatToolbar">
               <span>{currentConversationId ? (conversations.find((conversation) => conversation.id === currentConversationId)?.title || "Conversation") : "New conversation"}</span>
               <div>
-                <button type="button" className="secondary" onClick={startNewChat} disabled={busy}><Plus size={15} /> New Chat</button>
+                <button type="button" className="secondary" onClick={() => startNewChat()} disabled={busy}><Plus size={15} /> New Chat</button>
                 <button type="button" className="secondary chatHistoryShortcut" onClick={() => setMobileNavOpen(true)}><MessageSquare size={15} /> History</button>
               </div>
             </div>
@@ -1495,7 +1614,7 @@ export default function App() {
                 <div className="scopePopover">
                   <label htmlFor="documentScope">Search within</label>
                   <select id="documentScope" value={selectedSource}
-                    onChange={(event) => setSelectedSource(event.target.value)} disabled={busy}>
+                    onChange={(event) => setSelectedSource(event.target.value)} disabled={busy || historyLoading}>
                     <option value="">All Documents</option>
                     {docs.map((doc, index) => {
                       const name = doc.source || doc.name;
@@ -1507,13 +1626,13 @@ export default function App() {
               </details>
               <div className="composer">
                 <textarea ref={composerRef} rows="1" placeholder="Ask a question about your documents…"
-                  value={text} onChange={(event) => setText(event.target.value)}
+                  value={text} onChange={(event) => setText(event.target.value)} disabled={busy || historyLoading}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault(); ask();
                     }
                   }} />
-                <button className={`send ${selectedChatTask === "summarize" && !text.trim() ? "sendSummary" : ""}`} disabled={(!text.trim() && selectedChatTask !== "summarize") || busy} onClick={ask} title={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"} aria-label={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"}>
+                <button className={`send ${selectedChatTask === "summarize" && !text.trim() ? "sendSummary" : ""}`} disabled={(!text.trim() && selectedChatTask !== "summarize") || busy || historyLoading} onClick={ask} title={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"} aria-label={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"}>
                   {selectedChatTask === "summarize" && !text.trim() ? <>Summarize <Send size={15} /></> : <Send size={17} />}
                 </button>
               </div>
@@ -1524,242 +1643,6 @@ export default function App() {
             </div>
           </section>
         )}
-      </main>
-
-      <nav className="mobileBottomNav" aria-label="Primary navigation">
-        <button className={tab === "home" ? "bottomNavItem active" : "bottomNavItem"} onClick={() => selectTab("home")}><Sparkles size={19} /><span>Home</span></button>
-        <button className={tab === "docs" ? "bottomNavItem active" : "bottomNavItem"} onClick={openSearch}><Search size={19} /><span>Search</span></button>
-        <button className={tab === "upload" ? "bottomNavItem active" : "bottomNavItem"} onClick={() => selectTab("upload")}><FileUp size={19} /><span>Upload</span></button>
-        <button className={tab === "favorites" ? "bottomNavItem active" : "bottomNavItem"} onClick={() => selectTab("favorites")}><BookOpen size={19} /><span>Favorites</span></button>
-        <button className="bottomNavItem" onClick={() => setMobileNavOpen(true)}><Menu size={19} /><span>More</span></button>
-      </nav>
-
-      <input hidden type="file" multiple
-        accept=".pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,text/plain,.md,text/markdown"
-        ref={fileRef}
-        onChange={(event) => { uploadFiles(event.target.files); event.target.value = ""; }} />
-
-      {error && <div className="errorToast"><span>{error}</span><button onClick={() => setError("")}><X size={15} /></button></div>}
-
-      {selectedDocument && (
-        <div className="overlay documentDetailOverlay" onClick={closeDocumentDetails}>
-          <div className="modal documentDetailModal" role="dialog" aria-modal="true"
-            aria-labelledby="documentDetailTitle" onClick={(event) => event.stopPropagation()}>
-            <div className="modalhead">
-              <div><h2 id="documentDetailTitle">Document details</h2><p>{selectedDocument}</p></div>
-              <button onClick={closeDocumentDetails} aria-label="Close document details"><X /></button>
-            </div>
-            <div className="documentDetailMeta">
-              <div><small>File type</small><b>{selectedDocument.includes(".") ? selectedDocument.split(".").pop().toUpperCase() : "—"}</b></div>
-              <div><small>Indexed chunks</small><b>{documentContent?.chunk_count ?? docs.find((doc) => (doc.source || doc.name) === selectedDocument)?.chunks ?? "—"}</b></div>
-            </div>
-            <div className="documentCategoryEditor">
-              <label htmlFor="documentCategorySelect">Document category</label>
-              <div>
-                <select id="documentCategorySelect" value={documentCategoryDraft || String(docs.find((doc) => (doc.source || doc.name) === selectedDocument)?.category_id ?? "")}
-                  onChange={(event) => setDocumentCategoryDraft(event.target.value)}>
-                  {categories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
-                </select>
-                <button className="secondary" type="button" disabled={categoryBusy || !documentCategoryDraft && !docs.find((doc) => (doc.source || doc.name) === selectedDocument)?.category_id}
-                  onClick={async () => {
-                    const doc = docs.find((item) => (item.source || item.name) === selectedDocument);
-                    const nextId = documentCategoryDraft || String(doc?.category_id ?? "");
-                    if (!nextId || String(doc?.category_id) === String(nextId)) return;
-                    setCategoryBusy(true); setCategoryError("");
-                    try {
-                      await api.assignDocumentCategory(selectedDocument, nextId);
-                      setDocumentCategoryDraft("");
-                      await refresh();
-                    } catch (err) { setCategoryError(err.message); }
-                    finally { setCategoryBusy(false); }
-                  }}>{categoryBusy ? "Saving…" : "Save category"}</button>
-              </div>
-              {categoryError && <small className="categoryInlineError">{categoryError}</small>}
-            </div>
-            <div className="documentDetailActions">
-              <button className="secondary" type="button" onClick={() => renameDocument(selectedDocument)}>
-                <Pencil size={15} /> Rename file
-              </button>
-              {selectedDocument.toLowerCase().endsWith(".txt") && (
-                <button className="secondary" type="button" onClick={() => startEditingDocumentText(selectedDocument)}
-                  title={`Edit ${selectedDocument}`} aria-label={`Edit ${selectedDocument}`}
-                  disabled={documentEditLoading || documentEditSaving || documentEditMode}>
-                  {documentEditLoading ? <LoaderCircle className="spin" size={15} /> : <Pencil size={15} />}
-                  {documentEditLoading ? "Loading…" : documentEditMode ? "Editing…" : "Edit"}
-                </button>
-              )}
-              <button className="primary" type="button" onClick={() => {
-                const source = selectedDocument; closeDocumentDetails();
-                useDocumentSuggestion(source, `Summarize the key points in ${source}.`);
-              }}><Sparkles size={15} /> Summarize document</button>
-              <button className="secondary" type="button" onClick={() => {
-                const source = selectedDocument; closeDocumentDetails();
-                useDocumentSuggestion(source, `What are the main topics and key information in ${source}?`);
-              }}><MessageSquare size={15} /> Ask about document</button>
-              <a className="download" href={api.documentDownloadUrl(selectedDocument)} download={selectedDocument}><Download size={15} /> Download original</a>
-              <button className="delete" type="button" onClick={() => {
-                const source = selectedDocument;
-                closeDocumentDetails();
-                requestDocumentDelete(source);
-              }} disabled={Boolean(deletingSource)}>
-                <Trash2 size={15} /> Delete document
-              </button>
-            </div>
-            {documentEditError && <p className="documentPreviewError">{documentEditError}</p>}
-            {documentEditMode ? (
-              <section className="documentPreview" aria-label="Edit TXT document content">
-                <div className="documentPreviewHeader">
-                  <div><b>Edit TXT content</b><small>Save to update and re-index this TXT document.</small></div>
-                </div>
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, margin: "8px 0" }}>
-                  <button className="secondary" type="button" onClick={cancelEditingDocumentText} disabled={documentEditSaving}>Cancel</button>
-                  <button className="primary" type="button" onClick={saveDocumentText}
-                    disabled={documentEditSaving || !documentEditText.trim()}>
-                    {documentEditSaving ? "Saving and indexing…" : "Save changes"}
-                  </button>
-                </div>
-                <textarea value={documentEditText}
-                  onChange={(event) => setDocumentEditText(event.target.value)}
-                  disabled={documentEditSaving} aria-label="TXT document content"
-                  style={{ width: "100%", height: "min(38vh, 280px)", minHeight: 160, maxHeight: "45vh", resize: "vertical", boxSizing: "border-box", padding: 12, border: "1px solid var(--border, #d9dee7)", borderRadius: 8, background: "var(--panel, #fff)", color: "inherit", fontSize: 13, lineHeight: 1.45, fontFamily: "Consolas, 'Courier New', monospace" }} />
-              </section>
-            ) : (
-              <>
-            <div className="documentPreviewHeader">
-              <div><b>Extracted content preview</b><small>Read-only view of the text indexed for this document</small></div>
-              {documentContent && <span>{documentContent.chunks?.length ?? 0} chunks</span>}
-            </div>
-            <div className="documentPreview" aria-live="polite">
-              {documentContentLoading ? (
-                <p className="documentPreviewState"><LoaderCircle className="spin" size={17} /> Loading indexed content…</p>
-              ) : documentContentError ? (
-                <p className="documentPreviewError">{documentContentError}</p>
-              ) : documentContent?.chunks?.length ? (
-                documentContent.chunks.map((chunk, index) => {
-                  const chunkText = getChunkText(chunk);
-                  const page = chunk?.page ?? chunk?.page_number;
-                  return <article className="previewChunk" key={chunk?.id || chunk?.chunk_id || `${selectedDocument}-${index}`}>
-                    <div className="previewChunkHeader"><b>Chunk {index + 1}</b>{page != null && <span>Page {page}</span>}</div>
-                    <p>{chunkText || "Text content is not available in the returned chunk fields."}</p>
-                  </article>;
-                })
-              ) : documentContent ? (
-                <p className="documentPreviewState">No indexed text chunks were returned for this document.</p>
-              ) : (
-                <p className="documentPreviewState">Document content has not been loaded.</p>
-              )}
-            </div>
-              </>
-            )}
-            <div className="modalfoot">
-              <button className="secondary" type="button" onClick={() => openDocumentDetails(selectedDocument)}><RefreshCw size={14} /> Refresh preview</button>
-              <button className="primary" type="button" onClick={closeDocumentDetails}>Close</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {successNotice && (
-        <div className="successToast" role="status" aria-live="polite">
-          <CheckCircle2 size={16} />
-          <span>{successNotice}</span>
-          <button type="button" onClick={() => setSuccessNotice("")} aria-label="Dismiss success message"><X size={15} /></button>
-        </div>
-      )}
-
-      {deleteTarget && (
-        <div className="overlay deleteConfirmOverlay" onClick={() => !deletingSource && setDeleteTarget(null)}>
-          <div className="modal deleteConfirmModal" role="alertdialog" aria-modal="true"
-            aria-labelledby="deleteDocumentTitle" aria-describedby="deleteDocumentDescription"
-            onClick={(event) => event.stopPropagation()}>
-            <div className="modalhead">
-              <div><h2 id="deleteDocumentTitle">Delete document?</h2><p>This action cannot be undone.</p></div>
-              <button type="button" onClick={() => setDeleteTarget(null)} disabled={Boolean(deletingSource)}
-                aria-label="Close delete confirmation"><X /></button>
-            </div>
-            <div className="deleteConfirmBody">
-              <b>{deleteTarget}</b>
-              <p id="deleteDocumentDescription">
-                This permanently removes the document's indexed content and the original uploaded file
-                from your local knowledge base.
-              </p>
-            </div>
-            <div className="modalfoot">
-              <button className="secondary" type="button" onClick={() => setDeleteTarget(null)} disabled={Boolean(deletingSource)}>Cancel</button>
-              <button className="deleteConfirmButton" type="button" onClick={confirmDocumentDelete} disabled={Boolean(deletingSource)}>
-                {deletingSource ? <><LoaderCircle className="spin" size={15} /> Deleting…</> : <><Trash2 size={15} /> Delete document</>}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {categoryManagerOpen && (
-        <div className="overlay categoryManagerOverlay" onClick={() => !categoryBusy && setCategoryManagerOpen(false)}>
-          <div className="modal categoryManagerModal" role="dialog" aria-modal="true" aria-labelledby="categoryManagerTitle"
-            onClick={(event) => event.stopPropagation()}>
-            <div className="modalhead">
-              <div><h2 id="categoryManagerTitle">Manage document categories</h2><p>Each document has exactly one category. Categories in use cannot be deleted.</p></div>
-              <button type="button" onClick={() => setCategoryManagerOpen(false)} disabled={categoryBusy} aria-label="Close category manager"><X /></button>
-            </div>
-            <form onSubmit={saveCategory} className="categoryForm">
-              <label>{editingCategoryId == null ? "New category name" : "Rename category"}
-                <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} maxLength={100} required placeholder="e.g. Research" />
-              </label>
-              <label>Description (optional)
-                <input value={categoryDescription} onChange={(event) => setCategoryDescription(event.target.value)} maxLength={500} placeholder="Brief description" />
-              </label>
-              <div className="modalfoot">
-                {editingCategoryId != null && <button className="secondary" type="button" onClick={() => { setEditingCategoryId(null); setCategoryName(""); setCategoryDescription(""); }}>Cancel edit</button>}
-                <button className="primary" type="submit" disabled={categoryBusy || !categoryName.trim()}>{categoryBusy ? "Saving…" : editingCategoryId == null ? "Add category" : "Save changes"}</button>
-              </div>
-            </form>
-            {categoryError && <p className="categoryManagerError" role="alert">{categoryError}</p>}
-            <div className="categoryManagerList">
-              {categories.map((category) => (
-                <div className="categoryManagerItem" key={category.id}>
-                  <div><b>{category.name}</b><small>{category.description || "No description"} · {category.document_count ?? 0} document(s)</small></div>
-                  <div>
-                    <button type="button" className="iconButton" title={`Edit ${category.name}`} onClick={() => beginEditCategory(category)}><Pencil size={15} /></button>
-                    <button type="button" className="iconButton" title={`Delete ${category.name}`} disabled={categoryBusy || Number(category.document_count) > 0} onClick={() => removeCategory(category)}><Trash2 size={15} /></button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {settings && (
-        <div className="overlay" onClick={() => setSettings(false)}>
-          <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modalhead">
-              <div><h2>Retrieval settings</h2><p>Applied to your next question.</p></div>
-              <button onClick={() => setSettings(false)} aria-label="Close settings"><X /></button>
-            </div>
-            <div className="setting">
-              <div><b>Top-K chunks</b><small>Maximum chunks to retrieve</small></div>
-              <input type="number" min="1" max="50" value={topK}
-                onChange={(event) => setTopK(Math.min(50, Math.max(1, Number(event.target.value))))} />
-            </div>
-            <div className="setting vertical">
-              <b>Minimum similarity</b><small>Filter lower relevance chunks</small>
-              <div className="range">
-                <input type="range" min="0" max="1" step="0.05" value={threshold}
-                  onChange={(event) => setThreshold(Number(event.target.value))} />
-                <output>{threshold.toFixed(2)}</output>
-              </div>
-            </div>
-            <button className="secondary settingsCategoryButton" type="button" onClick={() => { setSettings(false); setCategoryError(""); setCategoryManagerOpen(true); }}>
-              <Settings size={15} /> Manage categories
-            </button>
-            <div className="modalfoot">
-              <button className="secondary" onClick={() => { setTopK(5); setThreshold(0.3); }}>Reset defaults</button>
-              <button className="primary" onClick={() => setSettings(false)}>Done</button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      </AppShell>
   );
 }
