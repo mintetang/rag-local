@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Sparkles, Send, FileUp, FileText, Download, Trash2, RefreshCw,
   Settings, MessageSquare, Plus, Activity, BookOpen, LoaderCircle, X,
-  Pencil, Menu, CheckCircle2, AlertCircle, File, Search,
+  Pencil, Menu, MoreVertical, CheckCircle2, AlertCircle, File, Search,
 } from "lucide-react";
 import { api } from "./api";
 import "./App.css";
@@ -36,6 +36,11 @@ function renderMessageMarkdown(content) {
   let listItems = [];
   let listType = null;
   let quoteLines = [];
+  let codeLines = [];
+  let codeLanguage = "";
+  let inCodeBlock = false;
+  let tableRows = [];
+  let inTable = false;
 
   const flushParagraph = () => {
     if (!paragraph.length) return;
@@ -78,8 +83,65 @@ function renderMessageMarkdown(content) {
     quoteLines = [];
   };
 
-  lines.forEach((line) => {
+  const flushCode = () => {
+    if (!codeLines.length) return;
+    blocks.push(<pre key={`code-${blocks.length}`}><code data-language={codeLanguage || undefined}>{codeLines.join("\n")}</code></pre>);
+    codeLines = [];
+    codeLanguage = "";
+  };
+
+  const parseTableRow = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+  const isTableDivider = (line) => /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(line.trim());
+  const flushTable = () => {
+    if (!tableRows.length) return;
+    const [header, ...rows] = tableRows;
+    blocks.push(
+      <div className="markdownTableWrap" key={`table-${blocks.length}`}>
+        <table>
+          <thead><tr>{header.map((cell, index) => <th key={index}>{renderInlineMarkdown(cell, `th-${blocks.length}-${index}`)}</th>)}</tr></thead>
+          <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{header.map((_, columnIndex) => <td key={columnIndex}>{renderInlineMarkdown(row[columnIndex] || "", `td-${blocks.length}-${rowIndex}-${columnIndex}`)}</td>)}</tr>)}</tbody>
+        </table>
+      </div>
+    );
+    tableRows = [];
+  };
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex];
     const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      if (inCodeBlock) {
+        flushCode();
+        inCodeBlock = false;
+      } else {
+        flushParagraph(); flushList(); flushQuote(); flushTable();
+        inTable = false;
+        inCodeBlock = true;
+        codeLanguage = trimmed.slice(3).trim();
+      }
+      continue;
+    }
+    if (inCodeBlock) {
+      codeLines.push(line);
+      continue;
+    }
+    if (inTable) {
+      if (trimmed.includes("|")) {
+        tableRows.push(parseTableRow(trimmed));
+        continue;
+      }
+      flushTable();
+      inTable = false;
+    }
+    if (trimmed.includes("|") && isTableDivider(lines[lineIndex + 1] || "")) {
+      flushParagraph(); flushList(); flushQuote();
+      tableRows = [parseTableRow(trimmed)];
+      inTable = true;
+      lineIndex += 1;
+      continue;
+    }
+
     const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
     const bullet = trimmed.match(/^[-*•]\s+(.+)$/);
     const numbered = trimmed.match(/^\d+[.)]\s+(.+)$/);
@@ -110,11 +172,13 @@ function renderMessageMarkdown(content) {
       flushList(); flushQuote();
       paragraph.push(trimmed);
     }
-  });
+  }
 
   flushParagraph();
   flushList();
   flushQuote();
+  if (inCodeBlock) flushCode();
+  if (inTable) flushTable();
   return <div className="markdownContent">{blocks}</div>;
 }
 
@@ -134,11 +198,39 @@ function groupMessageSources(sources) {
   }));
 }
 
+const CHAT_TASKS = {
+  summarize: {
+    label: "Summarize & Extract Key Points",
+    intent: "Summarize the available evidence in the selected document scope. Identify important findings and facts, key figures, risks, and recommendations where supported. Finish with concise bullet points. Cite available sources and state clearly when information is not supported.",
+  },
+  find: {
+    label: "Find Specific Information",
+    intent: "Locate the requested facts, dates, figures, terms, and relevant evidence in the selected document scope. Include concise supporting passages and source/page references where available. If the documents do not support an answer, say so.",
+  },
+  analyze: {
+    label: "Analyze & Explain",
+    intent: "Explain requested concepts, compare information, and analyze findings and implications using evidence from the selected document scope. Cite available sources and say when the evidence is insufficient.",
+  },
+};
+
+function visibleChatQuestion(content) {
+  return String(content ?? "").split("\n\n[Chat task intent: ")[0];
+}
+
 export default function App() {
   const [health, setHealth] = useState(null);
   const [docs, setDocs] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selectedUploadCategory, setSelectedUploadCategory] = useState("");
+  const [createdDocumentCategory, setCreatedDocumentCategory] = useState("");
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoryLoadError, setCategoryLoadError] = useState("");
+  const [createdDocumentTitle, setCreatedDocumentTitle] = useState("");
+  const [createdDocumentText, setCreatedDocumentText] = useState("");
+  const [createdDocumentSaving, setCreatedDocumentSaving] = useState(false);
+  const [createdDocumentProgress, setCreatedDocumentProgress] = useState("");
+  const [createdDocumentError, setCreatedDocumentError] = useState("");
+  const [createdDocumentSuccess, setCreatedDocumentSuccess] = useState(null);
   const [documentCategory, setDocumentCategory] = useState("all");
   const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
   const [categoryName, setCategoryName] = useState("");
@@ -150,16 +242,16 @@ export default function App() {
   const [conversations, setConversations] = useState([]);
   const [currentConversationId, setCurrentConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [selectedChatTask, setSelectedChatTask] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [uploadingPastedText, setUploadingPastedText] = useState(false);
   const [uploadItems, setUploadItems] = useState([]);
   const [pastedText, setPastedText] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState("chat");
+  const [tab, setTab] = useState("home");
   const [settings, setSettings] = useState(false);
   const [topK, setTopK] = useState(5);
   const [threshold, setThreshold] = useState(0.3);
@@ -169,12 +261,11 @@ export default function App() {
   const [recentlyUploadedSources, setRecentlyUploadedSources] = useState([]);
   // Document-library filters are display-only; they do not change chat retrieval scope.
   const [documentSearch, setDocumentSearch] = useState("");
-  const [contentSearch, setContentSearch] = useState("");
   const [contentSearchResults, setContentSearchResults] = useState(null);
   const [contentSearchBusy, setContentSearchBusy] = useState(false);
   const [contentSearchError, setContentSearchError] = useState("");
   const [documentType, setDocumentType] = useState("all");
-  const [documentSort, setDocumentSort] = useState("name_asc");
+  const [documentSort, setDocumentSort] = useState("relevance");
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [documentContent, setDocumentContent] = useState(null);
   const [documentContentLoading, setDocumentContentLoading] = useState(false);
@@ -192,65 +283,73 @@ export default function App() {
   const scrollRef = useRef(null);
   const composerRef = useRef(null);
   const dropDepth = useRef(0);
+  const contentSearchRequestRef = useRef(0);
+  const createdTextSaveRef = useRef(false);
 
   const filteredDocs = docs
     .filter((doc) => {
       const name = String(doc.source || doc.name || "Untitled document");
-      const matchesSearch = name.toLocaleLowerCase().includes(documentSearch.trim().toLocaleLowerCase());
       const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
       const matchesType = documentType === "all" || extension === documentType;
       const matchesCategory = documentCategory === "all" || String(doc.category_id) === String(documentCategory);
-      return matchesSearch && matchesType && matchesCategory;
-    })
-    .slice()
-    .sort((a, b) => {
-      const nameA = String(a.source || a.name || "Untitled document");
-      const nameB = String(b.source || b.name || "Untitled document");
-      const chunksA = Number(a.chunks ?? 0);
-      const chunksB = Number(b.chunks ?? 0);
-      const createdA = a.created_at ? new Date(a.created_at).getTime() : 0;
-      const createdB = b.created_at ? new Date(b.created_at).getTime() : 0;
-      const modifiedA = a.updated_at ? new Date(a.updated_at).getTime() : 0;
-      const modifiedB = b.updated_at ? new Date(b.updated_at).getTime() : 0;
-      if (documentSort === "name_desc") return nameB.localeCompare(nameA, undefined, { sensitivity: "base" });
-      if (documentSort === "modified_desc") return modifiedB - modifiedA || nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
-      if (documentSort === "modified_asc") return modifiedA - modifiedB || nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
-      if (documentSort === "created_desc") return createdB - createdA || nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
-      if (documentSort === "created_asc") return createdA - createdB || nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
-      if (documentSort === "chunks_desc") return chunksB - chunksA || nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
-      if (documentSort === "chunks_asc") return chunksA - chunksB || nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
-      return nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
+      return matchesType && matchesCategory;
     });
 
-  const visibleDocs = contentSearchResults === null
-    ? filteredDocs
-    : filteredDocs.filter((doc) => contentSearchResults.some(
-        (result) => result.source === (doc.source || doc.name)
-      ));
-
-  async function searchDocumentContent() {
-    const query = contentSearch.trim();
-    if (!query || contentSearchBusy) {
-      if (!query) setContentSearchError("Enter a keyword or phrase to search document content.");
-      return;
-    }
-    setContentSearchBusy(true);
-    setContentSearchError("");
-    try {
-      const response = await api.searchDocumentContent(query);
-      setContentSearchResults(Array.isArray(response?.results) ? response.results : []);
-    } catch (err) {
-      setContentSearchResults(null);
-      setContentSearchError(`Content search failed: ${err.message}`);
-    } finally {
-      setContentSearchBusy(false);
+  const contentResultsBySource = new Map(
+    (Array.isArray(contentSearchResults) ? contentSearchResults : []).map((result) => [result.source, result])
+  );
+  const mergedDocsBySource = new Map(filteredDocs.map((doc) => [String(doc.source || doc.name || "Untitled document"), doc]));
+  if (documentCategory === "all") {
+    for (const result of Array.isArray(contentSearchResults) ? contentSearchResults : []) {
+      const source = String(result.source || "");
+      const extension = source.includes(".") ? source.split(".").pop().toLowerCase() : "";
+      if (source && !mergedDocsBySource.has(source) && (documentType === "all" || extension === documentType)) {
+        mergedDocsBySource.set(source, { source, chunks: result.matching_chunks, category_name: "General" });
+      }
     }
   }
+  const searchTerm = documentSearch.trim();
+  const normalizedSearchTerm = searchTerm.toLocaleLowerCase();
+  const visibleDocs = Array.from(mergedDocsBySource.values())
+    .filter((doc) => {
+      const name = String(doc.source || doc.name || "Untitled document");
+      return !normalizedSearchTerm || name.toLocaleLowerCase().includes(normalizedSearchTerm) || contentResultsBySource.has(name);
+    })
+    .slice();
 
-  function clearContentSearch() {
-    setContentSearch("");
-    setContentSearchResults(null);
-    setContentSearchError("");
+  if (documentSort === "relevance" && normalizedSearchTerm) {
+    visibleDocs.sort((a, b) => {
+      const nameA = String(a.source || a.name || "Untitled document");
+      const nameB = String(b.source || b.name || "Untitled document");
+      const lowerA = nameA.toLocaleLowerCase();
+      const lowerB = nameB.toLocaleLowerCase();
+      const rank = (name, lower) => lower === normalizedSearchTerm ? 0 : lower.startsWith(normalizedSearchTerm) ? 1 : lower.includes(normalizedSearchTerm) ? 2 : 3;
+      const rankA = rank(nameA, lowerA);
+      const rankB = rank(nameB, lowerB);
+      if (rankA !== rankB) return rankA - rankB;
+      if (rankA === 3) {
+        const resultA = contentResultsBySource.get(nameA) || {};
+        const resultB = contentResultsBySource.get(nameB) || {};
+        const occurrenceDelta = Number(resultB.occurrence_count || 0) - Number(resultA.occurrence_count || 0);
+        if (occurrenceDelta) return occurrenceDelta;
+        const chunksDelta = Number(resultB.matching_chunks || 0) - Number(resultA.matching_chunks || 0);
+        if (chunksDelta) return chunksDelta;
+      }
+      return nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
+    });
+  } else {
+    visibleDocs.sort((a, b) => {
+      const nameA = String(a.source || a.name || "Untitled document");
+      const nameB = String(b.source || b.name || "Untitled document");
+      if (documentSort === "updated") {
+        const dateDelta = new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
+        if (dateDelta) return dateDelta;
+      } else if (documentSort === "created") {
+        const dateDelta = new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+        if (dateDelta) return dateDelta;
+      }
+      return nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
+    });
   }
 
   async function refresh() {
@@ -262,11 +361,19 @@ export default function App() {
       setDocs(Array.isArray(docsData) ? docsData : docsData?.documents ?? []);
       const nextCategories = Array.isArray(categoryData) ? categoryData : categoryData?.categories ?? [];
       setCategories(nextCategories);
-      setSelectedUploadCategory((current) => current || String(nextCategories.find((c) => c.name === "General")?.id ?? nextCategories[0]?.id ?? ""));
+      const defaultCategoryId = String(nextCategories.find((c) => c.name === "General")?.id ?? nextCategories[0]?.id ?? "");
+      setSelectedUploadCategory((current) => current || defaultCategoryId);
+      setCreatedDocumentCategory((current) => nextCategories.some((category) => String(category.id) === String(current))
+        ? current
+        : defaultCategoryId);
+      setCategoriesLoading(false);
+      setCategoryLoadError("");
       setConversations(Array.isArray(conversationData) ? conversationData : conversationData?.conversations ?? []);
       setError("");
     } catch (err) {
       setHealth(null);
+      setCategoriesLoading(false);
+      setCategoryLoadError(`Could not load document categories: ${err.message}`);
       setError(`Backend connection failed: ${err.message}`);
     }
   }
@@ -281,6 +388,41 @@ export default function App() {
   }
 
   useEffect(() => { refresh(); }, []);
+
+  useEffect(() => {
+    const query = documentSearch.trim();
+    const requestId = ++contentSearchRequestRef.current;
+    if (!query) {
+      setContentSearchResults(null);
+      setContentSearchError("");
+      setContentSearchBusy(false);
+      return undefined;
+    }
+
+    setContentSearchResults(null);
+    setContentSearchError("");
+    setContentSearchBusy(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await api.searchDocumentContent(query);
+        if (requestId === contentSearchRequestRef.current) {
+          setContentSearchResults(Array.isArray(response?.results) ? response.results : []);
+        }
+      } catch (err) {
+        if (requestId === contentSearchRequestRef.current) {
+          setContentSearchResults([]);
+          setContentSearchError(`Content search failed: ${err.message}`);
+        }
+      } finally {
+        if (requestId === contentSearchRequestRef.current) setContentSearchBusy(false);
+      }
+    }, 400);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (requestId === contentSearchRequestRef.current) contentSearchRequestRef.current += 1;
+    };
+  }, [documentSearch, documentCategory, documentType]);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -304,9 +446,10 @@ export default function App() {
       setRecentlyUploadedSources([]);
       setMessages((data.messages || []).map((m) => ({
         role: m.role,
-        content: m.content,
+        content: m.role === "user" ? visibleChatQuestion(m.content) : m.content,
         sources: Array.isArray(m.sources) ? m.sources : [],
       })));
+      setSelectedChatTask("");
       setTab("chat");
       setMobileNavOpen(false);
     } catch (err) {
@@ -322,6 +465,7 @@ export default function App() {
     setSelectedSource("");
     setRecentlyUploadedSources([]);
     setMessages([]);
+    setSelectedChatTask("");
     setText("");
     setTab("chat");
     setMobileNavOpen(false);
@@ -420,20 +564,23 @@ export default function App() {
     if (failed) setError(`${failed} file(s) could not be uploaded. See the upload activity for details.`);
   }
 
-  async function uploadPastedText() {
-    const content = pastedText;
+  async function uploadPastedText(options = {}) {
+    const dedicated = Boolean(options.dedicated);
+    const content = dedicated ? options.content : pastedText;
     if (!content.trim()) {
-      setError("Please paste or type some text before uploading.");
+      if (dedicated) setCreatedDocumentError("Enter document content before saving.");
+      else setError("Please paste or type some text before uploading.");
       return;
     }
     if (uploading) {
-      setError("Another upload is already in progress. Please wait for it to finish.");
+      if (dedicated) setCreatedDocumentError("Another upload is already in progress. Please wait for it to finish.");
+      else setError("Another upload is already in progress. Please wait for it to finish.");
       return;
     }
 
     const now = new Date();
     const pad = (value, length = 2) => String(value).padStart(length, "0");
-    const filename = `Pasted_Text_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}_${pad(now.getMilliseconds(), 3)}.txt`;
+    const filename = options.filename || `Pasted_Text_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}_${pad(now.getMilliseconds(), 3)}.txt`;
     const file = new window.File([content], filename, { type: "text/plain;charset=utf-8" });
     const itemId = `pasted-${Date.now()}`;
     const queueItem = {
@@ -445,25 +592,32 @@ export default function App() {
     setError("");
     setUploadItems((current) => [...current, queueItem]);
     setUploading(true);
-    setUploadingPastedText(true);
-    setPastedText("");
+    if (!dedicated) setPastedText("");
+    else setCreatedDocumentProgress("Preparing your text document…");
 
     try {
       const result = await api.upload(file, {
-        onProgress: (progress) => setUploadItems((current) => current.map((entry) => entry.id === itemId
-          ? { ...entry, status: "uploading", progress, message: `Uploading text… ${progress}%` }
-          : entry)),
-        onUploadComplete: () => setUploadItems((current) => current.map((entry) => entry.id === itemId
-          ? { ...entry, status: "indexing", progress: 100, message: "Upload complete · indexing document…" }
-          : entry)),
+        onProgress: (progress) => {
+          if (dedicated) setCreatedDocumentProgress(`Uploading document… ${progress}%`);
+          setUploadItems((current) => current.map((entry) => entry.id === itemId
+            ? { ...entry, status: "uploading", progress, message: `Uploading text… ${progress}%` }
+            : entry));
+        },
+        onUploadComplete: () => {
+          if (dedicated) setCreatedDocumentProgress("Upload complete. Indexing document…");
+          setUploadItems((current) => current.map((entry) => entry.id === itemId
+            ? { ...entry, status: "indexing", progress: 100, message: "Upload complete · indexing document…" }
+            : entry));
+        },
       });
 
       const name = result?.source || filename;
       let categoryMessage = "";
-      if (selectedUploadCategory) {
+      const categoryId = dedicated ? options.categoryId : selectedUploadCategory;
+      if (categoryId) {
         try {
-          await api.assignDocumentCategory(name, selectedUploadCategory);
-          const categoryLabel = categories.find((category) => String(category.id) === String(selectedUploadCategory))?.name;
+          await api.assignDocumentCategory(name, categoryId);
+          const categoryLabel = categories.find((category) => String(category.id) === String(categoryId))?.name;
           categoryMessage = categoryLabel ? ` · ${categoryLabel}` : "";
         } catch (categoryErr) {
           categoryMessage = ` · category assignment failed: ${categoryErr.message}`;
@@ -474,31 +628,85 @@ export default function App() {
       setUploadItems((current) => current.map((entry) => entry.id === itemId
         ? { ...entry, name, status: "success", progress: 100, message: `${chunks != null ? `Indexed successfully · ${chunks} chunks` : "Uploaded successfully"}${categoryMessage}` }
         : entry));
-      setRecentlyUploadedSources([name]);
       await refresh();
-      setTab("chat");
-      setMobileNavOpen(false);
-      setMessages((previous) => [...previous, {
-        role: "assistant",
-        content: `Uploaded and indexed: ${name}${chunks != null ? ` (${chunks} chunks)` : ""}`,
-      }]);
+      if (dedicated) {
+        setCreatedDocumentSuccess({ source: name, message: `“${name}” indexed successfully${chunks != null ? ` · ${chunks} chunks` : ""}${categoryMessage}.` });
+        setCreatedDocumentProgress("");
+      } else {
+        setRecentlyUploadedSources([name]);
+        setTab("chat");
+        setMobileNavOpen(false);
+        setMessages((previous) => [...previous, {
+          role: "assistant",
+          content: `Uploaded and indexed: ${name}${chunks != null ? ` (${chunks} chunks)` : ""}`,
+        }]);
+      }
     } catch (err) {
       const message = err?.message || "Text upload failed for an unknown reason.";
       setUploadItems((current) => current.map((entry) => entry.id === itemId
         ? { ...entry, status: "error", message }
         : entry));
-      setError(`Text upload failed: ${message}`);
+      if (dedicated) {
+        setCreatedDocumentError(`Could not save and index the text document: ${message}`);
+        setCreatedDocumentProgress("");
+      } else setError(`Text upload failed: ${message}`);
     } finally {
       setUploading(false);
-      setUploadingPastedText(false);
+    }
+  }
+
+  async function saveCreatedTextDocument() {
+    const title = createdDocumentTitle.trim();
+    const content = createdDocumentText;
+    if (createdTextSaveRef.current || createdDocumentSaving || uploading) return;
+    if (!title) { setCreatedDocumentError("Enter a document title."); return; }
+    if (!content.trim()) { setCreatedDocumentError("Enter document content before saving."); return; }
+    if (categoriesLoading) { setCreatedDocumentError("Document categories are still loading. Please wait."); return; }
+    if (categoryLoadError) { setCreatedDocumentError(categoryLoadError); return; }
+    if (!createdDocumentCategory || !categories.some((category) => String(category.id) === String(createdDocumentCategory))) {
+      setCreatedDocumentError("Select an available document category.");
+      return;
+    }
+
+    const safeTitle = title.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").replace(/[. ]+$/g, "").trim();
+    if (!safeTitle) { setCreatedDocumentError("The title does not contain a valid filename."); return; }
+    const filename = `${safeTitle.replace(/\.txt$/i, "")}.txt`;
+    if (docs.some((doc) => String(doc.source || doc.name || "").toLocaleLowerCase() === filename.toLocaleLowerCase())) {
+      setCreatedDocumentError(`A document named “${filename}” already exists. Choose a different title.`);
+      return;
+    }
+
+    createdTextSaveRef.current = true;
+    setCreatedDocumentSaving(true);
+    setCreatedDocumentError("");
+    setCreatedDocumentSuccess(null);
+    try {
+      await uploadPastedText({ dedicated: true, content, filename, categoryId: createdDocumentCategory });
+    } finally {
+      createdTextSaveRef.current = false;
+      setCreatedDocumentSaving(false);
     }
   }
 
   async function ask() {
-    const question = text.trim();
-    if (!question || busy) return;
+    const typedQuestion = text.trim();
+    if (busy) return;
+    if (!typedQuestion && selectedChatTask !== "summarize") {
+      setError(selectedChatTask === "find"
+        ? "Enter the information you want to find."
+        : selectedChatTask === "analyze"
+          ? "Enter what you want analyzed or explained."
+          : "Enter a question about your documents.");
+      return;
+    }
+    const visibleQuestion = typedQuestion || (selectedSource ? `Summarize ${selectedSource}.` : "Summarize the selected documents.");
+    const task = CHAT_TASKS[selectedChatTask];
+    const question = task
+      ? `${visibleQuestion}\n\n[Chat task intent: ${task.intent}]`
+      : visibleQuestion;
     setText("");
-    setMessages((prev) => [...prev, { role: "user", content: question }]);
+    setError("");
+    setMessages((prev) => [...prev, { role: "user", content: visibleQuestion }]);
     setBusy(true);
     try {
       const payload = {
@@ -735,6 +943,32 @@ export default function App() {
 
   function chooseFile() { if (!uploading) fileRef.current?.click(); }
   function selectTab(nextTab) { setTab(nextTab); setMobileNavOpen(false); }
+  function openSearch() { selectTab("docs"); }
+  function invalidateContentSearch() {
+    contentSearchRequestRef.current += 1;
+    setContentSearchResults(null);
+    setContentSearchError("");
+    setContentSearchBusy(Boolean(documentSearch.trim()));
+  }
+  function updateDocumentSearch(value) {
+    invalidateContentSearch();
+    setContentSearchBusy(Boolean(value.trim()));
+    setDocumentSearch(value);
+  }
+  function updateDocumentCategory(value) {
+    invalidateContentSearch();
+    setDocumentCategory(value);
+  }
+  function updateDocumentType(value) {
+    invalidateContentSearch();
+    setDocumentType(value);
+  }
+  function selectChatTask(taskKey) {
+    setSelectedChatTask(taskKey);
+    setText("");
+    setError("");
+  }
+  const pageTitle = ({ home: "Home", chat: "General AI Chat", upload: "Upload Documents", createText: "Create Text Documents", docs: "Search Documents", favorites: "Favorites" })[tab] || "Home";
 
   return (
     <div className="shell">
@@ -749,11 +983,17 @@ export default function App() {
         <button className="newchat" onClick={startNewChat}>
           <Plus size={17} /> New chat
         </button>
+        <button className={tab === "home" ? "nav active" : "nav"} onClick={() => selectTab("home")}>
+          <Sparkles size={17} /> Home
+        </button>
+        <button className={tab === "docs" ? "nav active" : "nav"} onClick={openSearch}>
+          <Search size={17} /> Search Documents
+        </button>
         <button className={tab === "chat" ? "nav active" : "nav"} onClick={() => selectTab("chat")}>
           <MessageSquare size={17} /> Chat
         </button>
-        <button className={tab === "docs" ? "nav active" : "nav"} onClick={() => selectTab("docs")}>
-          <FileText size={17} /> Documents
+        <button className={tab === "createText" ? "nav active" : "nav"} onClick={() => selectTab("createText")}>
+          <FileText size={17} /> Create Text Documents
         </button>
         <button className={tab === "upload" ? "nav active" : "nav"} onClick={() => selectTab("upload")}>
           <FileUp size={17} /> Upload
@@ -821,7 +1061,7 @@ export default function App() {
       <main>
         <header>
           <div className="headerTitle"><button className="menuBtn" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={19} /></button>
-          <strong>{tab === "chat" ? "Chat" : tab === "upload" ? "Upload" : "Documents"}</strong></div>
+          <strong>{pageTitle}</strong></div>
           <span className="badge"><Sparkles size={13} /> Local AI</span>
           <div className="headerRight">
             <span className={health?.status === "ok" ? "connected" : "disconnected"}>
@@ -833,12 +1073,78 @@ export default function App() {
           </div>
         </header>
 
-        {tab === "upload" ? (
+        {tab === "home" ? (
+          <section className="homePage">
+            <div className="homeIntro">
+              <span className="homeEyebrow">LOCAL DOCUMENT INTELLIGENCE</span>
+              <h1>What would you like to do?</h1>
+              <p>Search your knowledge base, add documents, or ask a question.</p>
+            </div>
+            <div className="taskGrid">
+              <button className="taskCard" onClick={openSearch}>
+                <span className="taskIcon"><Search size={20} /></span>
+                <span><b>Search Documents</b><small>Find information across your indexed files.</small></span>
+              </button>
+              <button className="taskCard" onClick={() => selectTab("upload")}>
+                <span className="taskIcon"><FileUp size={20} /></span>
+                <span><b>Upload Documents</b><small>Add PDF, DOCX, TXT, or Markdown files.</small></span>
+              </button>
+              <button className="taskCard" onClick={() => selectTab("createText")}>
+                <span className="taskIcon"><FileText size={20} /></span>
+                <span><b>Create Text Documents</b><small>Write or paste text and index it as a TXT document.</small></span>
+              </button>
+              <button className="taskCard" onClick={() => selectTab("chat")}>
+                <span className="taskIcon"><MessageSquare size={20} /></span>
+                <span><b>General AI Chat</b><small>Ask questions in the existing document grounded chat.</small></span>
+              </button>
+            </div>
+            <div className="homeStatus"><i className={health?.status === "ok" ? "dot online" : "dot"} />{health?.status === "ok" ? "Backend connected" : "Backend offline"}<span>{docs.length} indexed {docs.length === 1 ? "document" : "documents"}</span></div>
+          </section>
+        ) : tab === "createText" ? (
+          <section className="docpage createTextPage">
+            <div className="heading createTextHeading">
+              <div><h1>Create Text Document</h1><p>Write or paste content, choose a category, and add it to your indexed documents.</p></div>
+              <button type="button" className="secondary" onClick={() => selectTab("home")}>Back to Home</button>
+            </div>
+            <div className="createTextForm">
+              <label className="createTextField">
+                <span>Document title</span>
+                <input type="text" value={createdDocumentTitle} onChange={(event) => { setCreatedDocumentTitle(event.target.value); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); }} placeholder="e.g. Meeting Notes" disabled={createdDocumentSaving} />
+                <small>The document will be saved with a .txt extension.</small>
+              </label>
+              <label className="createTextField">
+                <span>Document content</span>
+                <textarea value={createdDocumentText} onChange={(event) => { setCreatedDocumentText(event.target.value); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); }} placeholder="Type or paste your text here…" disabled={createdDocumentSaving} />
+              </label>
+              <label className="createTextField">
+                <span>Category</span>
+                <select value={createdDocumentCategory} onChange={(event) => setCreatedDocumentCategory(event.target.value)} disabled={categoriesLoading || Boolean(categoryLoadError) || createdDocumentSaving}>
+                  {categoriesLoading ? <option value="">Loading categories…</option> : categories.length === 0 ? <option value="">No categories available</option> : categories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
+                </select>
+                {categoryLoadError ? <small className="createTextError">{categoryLoadError} <button type="button" className="textButton" onClick={refresh}>Retry</button></small> : categoriesLoading ? <small>Loading your document categories…</small> : <small>General is selected by default when available.</small>}
+              </label>
+              {createdDocumentError && <p className="createTextError" role="alert">{createdDocumentError}</p>}
+              {createdDocumentSaving && <p className="createTextProgress" role="status"><LoaderCircle className="spin" size={16} /> {createdDocumentProgress || "Saving and indexing document…"}</p>}
+              {createdDocumentSuccess && <div className="createTextSuccess" role="status"><CheckCircle2 size={17} /><span>{createdDocumentSuccess.message}</span><button type="button" className="textButton" onClick={() => openDocumentDetails(createdDocumentSuccess.source)}>Open document</button></div>}
+              <div className="createTextActions">
+                <button type="button" className="secondary" disabled={createdDocumentSaving || (!createdDocumentTitle && !createdDocumentText && !createdDocumentError && !createdDocumentSuccess)} onClick={() => { setCreatedDocumentTitle(""); setCreatedDocumentText(""); setCreatedDocumentError(""); setCreatedDocumentSuccess(null); setCreatedDocumentProgress(""); }}>Clear</button>
+                <button type="button" className="primary" onClick={saveCreatedTextDocument} disabled={createdDocumentSaving || uploading || categoriesLoading || Boolean(categoryLoadError)}>
+                  {createdDocumentSaving ? <><LoaderCircle className="spin" size={15} /> Saving &amp; indexing…</> : "Save & Index Document"}
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : tab === "favorites" ? (
+          <section className="docpage favoritesPage">
+            <div className="heading"><div><h1>Favorites</h1><p>Favorite documents will appear here.</p></div></div>
+            <div className="emptyState"><FileText size={24} /><b>No favorites yet</b><p>Document favorites are not available in this version.</p><button className="secondary" onClick={() => selectTab("docs")}>Browse documents</button></div>
+          </section>
+        ) : tab === "upload" ? (
           <section className="docpage">
             <div className="heading">
               <div>
                 <h1>Upload documents</h1>
-                <p>Add files or paste text to index them in your local knowledge base.</p>
+                <p>Add files to index them in your local knowledge base.</p>
               </div>
             </div>
             <div className="uploadSection">
@@ -860,36 +1166,6 @@ export default function App() {
                 <span className="dropIcon"><FileUp size={22} /></span>
                 <div><b>Drop documents here</b><p>or <span className="browseText">browse files</span> from your computer</p></div>
                 <small>PDF, DOCX, TXT and Markdown · Multiple files supported</small>
-              </div>
-              <div style={{ border: "1px solid var(--line)", borderRadius: 10, padding: 14, background: "#fff", display: "grid", gap: 9 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <FileText size={17} color="#64748b" />
-                  <b style={{ color: "#344154", fontSize: 13 }}>Paste text to upload</b>
-                </div>
-                <textarea
-                  value={pastedText}
-                  onChange={(event) => setPastedText(event.target.value)}
-                  onKeyDown={(event) => {
-                    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                      event.preventDefault();
-                      uploadPastedText();
-                    }
-                  }}
-                  placeholder="Click here and press Ctrl+V to paste text, or type directly…"
-                  aria-label="Text to upload as a TXT document"
-                  disabled={uploading}
-                  style={{ width: "100%", minHeight: 132, resize: "vertical", boxSizing: "border-box", border: "1px solid #d6dce4", borderRadius: 8, padding: 11, color: "#344154", background: uploading ? "#f8fafc" : "#fff", font: "inherit", fontSize: 13, lineHeight: 1.55, outlineColor: "#94a3b8" }}
-                />
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                  <small style={{ color: "#8792a0", fontSize: 10 }}>A timestamped .txt filename is generated automatically. You can rename it after upload. Ctrl+Enter also uploads.</small>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <button className="textButton" type="button" onClick={() => setPastedText("")} disabled={uploading || !pastedText}>Clear</button>
-                    <button className="primary" type="button" onClick={uploadPastedText} disabled={uploading || !pastedText.trim()}>
-                      {uploadingPastedText ? <LoaderCircle className="spin" size={15} /> : <FileUp size={15} />}
-                      Upload as TXT
-                    </button>
-                  </div>
-                </div>
               </div>
               {uploadItems.length > 0 && <div className="uploadQueue" aria-live="polite">
                 <div className="queueHeader">
@@ -947,152 +1223,112 @@ export default function App() {
             </div>
           </section>
         ) : tab === "docs" ? (
-          <section className="docpage">
-            <div className="heading">
-              <div>
-                <h1>Documents</h1>
-                <p>Manage PDF, DOCX, TXT, and Markdown files indexed in your local knowledge base.</p>
-              </div>
-              <div className="documentHeaderActions">
-                <button className="secondary" type="button" onClick={() => { setCategoryManagerOpen(true); setCategoryError(""); }}><Settings size={15} /> Manage categories</button>
-                <button className="primary" onClick={() => selectTab("upload")}><FileUp size={16} /> Upload documents</button>
-              </div>
+          <section className="docpage searchWorkspace">
+            <div className="workspaceHeader">
+              <div><h1>Search &amp; Documents</h1><p>Find documents by filename or indexed content, then open or manage them.</p></div>
             </div>
-            <div className="stats">
-              <div><small>Documents</small><b>{docs.length}</b></div>
-              <div><small>Indexed chunks</small><b>{health?.chunks ?? "—"}</b></div>
+            <label className="unifiedSearch" htmlFor="unifiedDocumentSearch">
+              <Search size={18} />
+              <input id="unifiedDocumentSearch" type="search" value={documentSearch}
+              onChange={(event) => updateDocumentSearch(event.target.value)}
+                placeholder="Search filenames and document content…" aria-label="Search filenames and document content" />
+              {contentSearchBusy && <LoaderCircle className="spin" size={16} aria-label="Searching document content" />}
+              {documentSearch && <button type="button" onClick={() => updateDocumentSearch("")} aria-label="Clear search" title="Clear search"><X size={16} /></button>}
+            </label>
+            {contentSearchError && <small role="alert" className="errorText workspaceError">{contentSearchError}</small>}
+            <div className="quickFilters" aria-label="Filter by category">
+              <button type="button" className={documentCategory === "all" ? "quickFilter active" : "quickFilter"} onClick={() => updateDocumentCategory("all")}>All categories</button>
+              {categories.map((category) => <button type="button" key={category.id}
+                className={String(documentCategory) === String(category.id) ? "quickFilter active" : "quickFilter"}
+                onClick={() => updateDocumentCategory(String(category.id))}>{category.name}</button>)}
             </div>
-            <div className="contentKeywordSearch" style={{ margin: "12px 0", display: "grid", gap: "8px" }}>
-              <label htmlFor="documentContentSearch"><b>Search inside documents</b></label>
-              <div className="documentSearch" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                <Search size={16} />
-                <input id="documentContentSearch" type="search" value={contentSearch}
-                  onChange={(event) => setContentSearch(event.target.value)}
-                  onKeyDown={(event) => { if (event.key === "Enter") searchDocumentContent(); }}
-                  placeholder="Search document content, e.g. PowerShell…"
-                  aria-label="Search inside document content" />
-                <button type="button" className="secondary" onClick={searchDocumentContent}
-                  disabled={contentSearchBusy || !contentSearch.trim()}>
-                  {contentSearchBusy ? <LoaderCircle className="spin" size={15} /> : <Search size={15} />}
-                  <span>Search</span>
-                </button>
-                {contentSearchResults !== null && <button type="button" onClick={clearContentSearch} aria-label="Clear content search" title="Clear content search"><X size={15} /></button>}
+            <details className="advancedFilters">
+              <summary>Advanced filters and sorting</summary>
+              <div className="advancedFilterControls">
+                <label className="documentFilterSelect"><span>File type</span>
+                  <select value={documentType} onChange={(event) => updateDocumentType(event.target.value)} aria-label="Filter documents by file type">
+                    <option value="all">All types</option><option value="pdf">PDF</option><option value="docx">DOCX</option><option value="txt">TXT</option><option value="md">Markdown</option>
+                  </select>
+                </label>
+                <label className="documentFilterSelect"><span>Sort by</span>
+                  <select value={documentSort} onChange={(event) => setDocumentSort(event.target.value)} aria-label="Sort documents">
+                    <option value="relevance">Relevance</option><option value="name">Filename A–Z</option><option value="updated">Recently updated</option><option value="created">Recently added</option>
+                  </select>
+                </label>
+                {(documentType !== "all" || documentSort !== "relevance") && <button className="clearDocumentFilters" type="button" onClick={() => { setDocumentType("all"); setDocumentSort("relevance"); }}>Reset advanced filters</button>}
               </div>
-              {contentSearchError && <small role="alert" className="errorText">{contentSearchError}</small>}
-              {contentSearchResults !== null && !contentSearchError && (
-                <small role="status">{contentSearchResults.length} document(s) contain “{contentSearch}”. Results also respect the filename, file type, and category filters below.</small>
-              )}
-            </div>
-            <div className="documentListHeader">
-              <div><h2>Indexed documents</h2><small>{documentSearch || documentType !== "all" || documentCategory !== "all" || contentSearchResults !== null ? `${visibleDocs.length} of ${docs.length} documents shown` : `${docs.length} ${docs.length === 1 ? "document" : "documents"} in your knowledge base`}</small></div>
+            </details>
+            <div className="documentListHeader workspaceListHeader">
+              <div><h2>Documents</h2><small>{visibleDocs.length} of {docs.length} indexed {docs.length === 1 ? "document" : "documents"}</small></div>
               <button className="iconButton" onClick={refresh} title="Refresh documents" aria-label="Refresh documents"><RefreshCw size={16} /></button>
-            </div>
-            <div className="documentFilters">
-              <label className="documentSearch" htmlFor="documentLibrarySearch">
-                <Search size={16} />
-                <input id="documentLibrarySearch" type="search" value={documentSearch}
-                  onChange={(event) => setDocumentSearch(event.target.value)}
-                  placeholder="Search by filename…" aria-label="Search documents by filename" />
-                {documentSearch && <button type="button" onClick={() => setDocumentSearch("")} aria-label="Clear document search" title="Clear search"><X size={15} /></button>}
-              </label>
-              <label className="documentFilterSelect">
-                <span>File type</span>
-                <select value={documentType} onChange={(event) => setDocumentType(event.target.value)} aria-label="Filter documents by file type">
-                  <option value="all">All types</option>
-                  <option value="pdf">PDF</option>
-                  <option value="docx">DOCX</option>
-                  <option value="txt">TXT</option>
-                  <option value="md">Markdown</option>
-                </select>
-              </label>
-              <label className="documentFilterSelect">
-                <span>Category</span>
-                <select value={documentCategory} onChange={(event) => setDocumentCategory(event.target.value)} aria-label="Filter documents by category">
-                  <option value="all">All categories</option>
-                  {categories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
-                </select>
-              </label>
-              <label className="documentFilterSelect">
-                <span>Sort by</span>
-                <select value={documentSort} onChange={(event) => setDocumentSort(event.target.value)} aria-label="Sort documents">
-                  <option value="name_asc">Filename (A–Z)</option>
-                  <option value="name_desc">Filename (Z–A)</option>
-                  <option value="modified_desc">Most recently modified</option>
-                  <option value="modified_asc">Oldest modified</option>
-                  <option value="created_desc">Newest created</option>
-                  <option value="created_asc">Oldest created</option>
-                  <option value="chunks_desc">Most chunks</option>
-                  <option value="chunks_asc">Fewest chunks</option>
-                </select>
-              </label>
-              {(documentSearch || documentType !== "all" || documentCategory !== "all" || documentSort !== "name_asc") &&
-                <button className="clearDocumentFilters" type="button" onClick={() => { setDocumentSearch(""); setDocumentType("all"); setDocumentCategory("all"); setDocumentSort("name_asc"); clearContentSearch(); }}>Reset</button>}
             </div>
             {docs.length === 0 ? (
               <div className="emptyState"><FileText size={24} /><b>No documents yet</b><p>Upload a PDF, Word, text or Markdown file to build your knowledge base.</p></div>
+            ) : visibleDocs.length === 0 && contentSearchBusy ? (
+              <div className="searchStatus"><LoaderCircle className="spin" size={16} /> Searching filenames and document content…</div>
             ) : visibleDocs.length === 0 ? (
-              <div className="emptyState"><Search size={24} /><b>No matching documents</b><p>Try a different filename or file type, or reset the filters.</p><button className="secondary" type="button" onClick={() => { setDocumentSearch(""); setDocumentType("all"); setDocumentCategory("all"); setDocumentSort("name_asc"); }}>Clear filters</button></div>
+              <div className="emptyState"><Search size={24} /><b>No matching documents</b><p>Try a different search or filter.</p></div>
             ) : (
-              <div className="documentGrid">{visibleDocs.map((doc, index) => {
+              <div className="compactDocumentList">{visibleDocs.map((doc) => {
                 const name = doc.source || doc.name || "Untitled document";
-                return <article className="documentCard" key={name || index}>
-                  <div className="documentMain"><span className="documentIcon"><FileText size={19} /></span><div className="documentName"><b title={name}>{name}</b><small>{doc.chunks ?? "—"} indexed chunks</small>{contentSearchResults !== null && contentSearchResults.find((result) => result.source === name) && <small>{contentSearchResults.find((result) => result.source === name).occurrence_count} keyword occurrence(s) · {contentSearchResults.find((result) => result.source === name).pages.length ? `Pages ${contentSearchResults.find((result) => result.source === name).pages.join(", ")}` : "Page not specified"}</small>}<span className="categoryPill">{doc.category_name || "General"}</span></div></div>
-                  {contentSearchResults !== null && contentSearchResults.find((result) => result.source === name) && (
-                    <div className="keywordMatchSnippets" style={{ gridColumn: "1 / -1", fontSize: "0.88em", opacity: 0.9 }}>
-                      {contentSearchResults.find((result) => result.source === name).snippets.slice(0, 2).map((snippet, snippetIndex) => (
-                        <p key={`${name}-snippet-${snippetIndex}`} style={{ margin: "4px 0" }}>
-                          {snippet.page != null ? `Page ${snippet.page}: ` : ""}{snippet.text}
-                        </p>
-                      ))}
+                const match = contentResultsBySource.get(name);
+                const filenameMatched = Boolean(normalizedSearchTerm && name.toLocaleLowerCase().includes(normalizedSearchTerm));
+                const extension = name.includes(".") ? name.split(".").pop().toUpperCase() : "FILE";
+                return <article className="compactDocumentRow" key={name}>
+                  <button className="compactDocumentOpen" type="button" onClick={() => openDocumentDetails(name)} title={`View details for ${name}`}>
+                    <span className="compactFileIcon"><FileText size={17} /></span>
+                    <span className="compactDocumentInfo"><b title={name}>{name}</b><small>{extension} <span>·</span> {doc.category_name || "General"}</small></span>
+                  </button>
+                  {searchTerm && <span className="matchBadges">
+                    {filenameMatched && match ? <span className="matchBadge both">Filename + content</span> : filenameMatched ? <span className="matchBadge">Filename</span> : match ? <span className="matchBadge content">Content</span> : null}
+                  </span>}
+                  <details className="docActionMenu">
+                    <summary aria-label={`Actions for ${name}`} title="Document actions"><MoreVertical size={17} /></summary>
+                    <div className="docActionMenuItems">
+                      <button type="button" onClick={() => renameDocument(name)}><Pencil size={14} /> Rename</button>
+                      {name.toLowerCase().endsWith(".txt") && <button type="button" onClick={() => startEditingDocumentText(name)} disabled={documentEditLoading || documentEditSaving}><Pencil size={14} /> Edit text</button>}
+                      <button type="button" onClick={() => openDocumentDetails(name)}><BookOpen size={14} /> Details</button>
+                      { /\.(pdf|docx|txt|md)$/i.test(name) && <a href={api.documentDownloadUrl(name)} download={name}><Download size={14} /> Download</a> }
+                      <button type="button" className="menuDelete" onClick={() => requestDocumentDelete(name)} disabled={Boolean(deletingSource)}><Trash2 size={14} /> {deletingSource === name ? "Deleting…" : "Delete"}</button>
                     </div>
-                  )}
-                  <div className="documentActions">
-                    <button className="download" type="button" onClick={() => renameDocument(name)}
-                      title={`Rename ${name}`} aria-label={`Rename ${name}`}>
-                      <Pencil size={15} /><span>Rename</span>
-                    </button>
-                    {name.toLowerCase().endsWith(".txt") && (
-                      <button className="download" type="button" onClick={() => startEditingDocumentText(name)}
-                        title={`Edit ${name}`} aria-label={`Edit ${name}`}
-                        disabled={documentEditLoading || documentEditSaving}>
-                        <Pencil size={15} /><span>Edit</span>
-                      </button>
-                    )}
-                    <button className="download" type="button" onClick={() => openDocumentDetails(name)} title={`View details for ${name}`}>
-                      <BookOpen size={15} /><span>Details</span>
-                    </button>
-                    { /\.(pdf|docx|txt|md)$/i.test(name) && <a className="download" href={api.documentDownloadUrl(name)} download={name} title={`Download ${name}`}><Download size={15} /><span>Download</span></a> }
-                    <button className="delete" type="button" onClick={() => requestDocumentDelete(name)}
-                      disabled={Boolean(deletingSource)} title={`Delete ${name}`}
-                      aria-label={`Delete ${name}`}>
-                      {deletingSource === name ? <LoaderCircle className="spin" size={15} /> : <Trash2 size={15} />}
-                      <span>{deletingSource === name ? "Deleting…" : "Delete"}</span>
-                    </button>
-                  </div>
+                  </details>
+                  {match && <div className="contentMatchDetails"><small>{match.occurrence_count} occurrence(s) in {match.matching_chunks} matching chunk(s){match.pages?.length ? ` · Pages ${match.pages.join(", ")}` : ""}</small>
+                    {(match.snippets || []).slice(0, 3).map((snippet, index) => <p key={`${name}-snippet-${index}`}>{snippet.page != null ? <b>Page {snippet.page}: </b> : null}{snippet.text}</p>)}
+                  </div>}
                 </article>;
               })}</div>
             )}
-
           </section>
         ) : (
           <section className="chat">
+            <div className="chatToolbar">
+              <span>{currentConversationId ? (conversations.find((conversation) => conversation.id === currentConversationId)?.title || "Conversation") : "New conversation"}</span>
+              <div>
+                <button type="button" className="secondary" onClick={startNewChat} disabled={busy}><Plus size={15} /> New Chat</button>
+                <button type="button" className="secondary chatHistoryShortcut" onClick={() => setMobileNavOpen(true)}><MessageSquare size={15} /> History</button>
+              </div>
+            </div>
             <div className="scroll" ref={scrollRef}>
               {!messages.length ? (
-                <div className="welcome">
+                <div className="welcome chatWelcome">
                   <div className="welicon"><Sparkles /></div>
+                  <span className="chatEyebrow">GENERAL AI CHAT</span>
                   <h1>Ask your documents.</h1>
-                  <p>Your local AI assistant answers using your indexed documents.</p>
-                  <div className="prompts">
-                    {["Summarize my uploaded documents", "What are the key points?",
-                      "What digital transformation solutions are discussed?"].map((prompt) => (
-                      <button key={prompt} onClick={() => setText(prompt)}>
-                        <BookOpen size={15} /> {prompt}
-                      </button>
-                    ))}
+                  <p>Choose a starting point. Responses use your selected document scope and cite available evidence.</p>
+                  <div className="chatTaskGrid">
+                    <button type="button" className={selectedChatTask === "summarize" ? "chatTaskCard selected" : "chatTaskCard"} aria-pressed={selectedChatTask === "summarize"} onClick={() => selectChatTask("summarize")}>
+                      <span className="chatTaskIcon"><BookOpen size={18} /></span>
+                      <span><b>Summarize &amp; Extract Key Points</b><small>Get an evidence-based summary, findings, figures, risks, and recommendations.</small></span>
+                    </button>
+                    <button type="button" className={selectedChatTask === "find" ? "chatTaskCard selected" : "chatTaskCard"} aria-pressed={selectedChatTask === "find"} onClick={() => selectChatTask("find")}>
+                      <span className="chatTaskIcon"><Search size={18} /></span>
+                      <span><b>Find Specific Information</b><small>Locate facts, dates, figures, technical details, and cited passages.</small></span>
+                    </button>
+                    <button type="button" className={selectedChatTask === "analyze" ? "chatTaskCard selected" : "chatTaskCard"} aria-pressed={selectedChatTask === "analyze"} onClick={() => selectChatTask("analyze")}>
+                      <span className="chatTaskIcon"><Sparkles size={18} /></span>
+                      <span><b>Analyze &amp; Explain</b><small>Explain concepts, compare information, and analyze implications with evidence.</small></span>
+                    </button>
                   </div>
-                  <button className="uploadPrompt" onClick={() => selectTab("upload")}>
-                    <FileUp size={16} /> Upload a document to get started
-                  </button>
                 </div>
               ) : (
                 <div className="messages">
@@ -1179,6 +1415,14 @@ export default function App() {
               )}
             </div>
             <div className="composerWrap">
+              {(selectedChatTask || messages.length > 0) && <div className="activeTaskRow">
+                <label htmlFor="activeChatTask">{selectedChatTask ? "Active task" : "Task"}</label>
+                <select id="activeChatTask" value={selectedChatTask} onChange={(event) => selectChatTask(event.target.value)} disabled={busy}>
+                  <option value="">General question</option>
+                  {Object.entries(CHAT_TASKS).map(([key, task]) => <option key={key} value={key}>{task.label}</option>)}
+                </select>
+                {selectedChatTask && <button type="button" className="clearActiveTask" onClick={() => selectChatTask("")} disabled={busy}>Clear task</button>}
+              </div>}
               {recentlyUploadedSources.length > 0 && (
                 <div style={{
                   maxWidth: 900, margin: "0 auto 12px", padding: "12px 14px",
@@ -1243,29 +1487,24 @@ export default function App() {
                   ))}
                 </div>
               )}
-              <div style={{
-                maxWidth: 900, margin: "0 auto 8px", display: "flex",
-                alignItems: "center", gap: 9, flexWrap: "wrap", fontSize: 13,
-              }}>
-                <label htmlFor="documentScope" style={{ fontWeight: 600 }}>Search scope</label>
-                <select id="documentScope" value={selectedSource}
-                  onChange={(event) => setSelectedSource(event.target.value)}
-                  disabled={busy}
-                  style={{
-                    maxWidth: "100%", minWidth: 220, padding: "7px 10px",
-                    border: "1px solid var(--border, #d9dee7)", borderRadius: 8,
-                    background: "var(--panel, #fff)", color: "inherit",
-                  }}>
-                  <option value="">All Documents</option>
-                  {docs.map((doc, index) => {
-                    const name = doc.source || doc.name;
-                    return name ? <option key={`${name}-${index}`} value={name}>{name}</option> : null;
-                  })}
-                </select>
-                <span style={{ color: "var(--muted, #687386)", fontSize: 12 }}>
-                  {selectedSource ? "Answers are restricted to this document." : "Search across your entire knowledge base."}
-                </span>
-              </div>
+              <details className="scopeControl">
+                <summary title={`Current scope: ${selectedSource || "All Documents"}`}>
+                  <BookOpen size={15} />
+                  <span><small>Search scope</small><b>{selectedSource || "All Documents"}</b></span>
+                </summary>
+                <div className="scopePopover">
+                  <label htmlFor="documentScope">Search within</label>
+                  <select id="documentScope" value={selectedSource}
+                    onChange={(event) => setSelectedSource(event.target.value)} disabled={busy}>
+                    <option value="">All Documents</option>
+                    {docs.map((doc, index) => {
+                      const name = doc.source || doc.name;
+                      return name ? <option key={`${name}-${index}`} value={name}>{name}</option> : null;
+                    })}
+                  </select>
+                  <small>{selectedSource ? "Answers are restricted to this document." : "Search across your entire knowledge base."}</small>
+                </div>
+              </details>
               <div className="composer">
                 <textarea ref={composerRef} rows="1" placeholder="Ask a question about your documents…"
                   value={text} onChange={(event) => setText(event.target.value)}
@@ -1274,8 +1513,8 @@ export default function App() {
                       event.preventDefault(); ask();
                     }
                   }} />
-                <button className="send" disabled={!text.trim() || busy} onClick={ask} title="Send question">
-                  <Send size={17} />
+                <button className={`send ${selectedChatTask === "summarize" && !text.trim() ? "sendSummary" : ""}`} disabled={(!text.trim() && selectedChatTask !== "summarize") || busy} onClick={ask} title={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"} aria-label={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"}>
+                  {selectedChatTask === "summarize" && !text.trim() ? <>Summarize <Send size={15} /></> : <Send size={17} />}
                 </button>
               </div>
               <div className="hint">
@@ -1286,6 +1525,14 @@ export default function App() {
           </section>
         )}
       </main>
+
+      <nav className="mobileBottomNav" aria-label="Primary navigation">
+        <button className={tab === "home" ? "bottomNavItem active" : "bottomNavItem"} onClick={() => selectTab("home")}><Sparkles size={19} /><span>Home</span></button>
+        <button className={tab === "docs" ? "bottomNavItem active" : "bottomNavItem"} onClick={openSearch}><Search size={19} /><span>Search</span></button>
+        <button className={tab === "upload" ? "bottomNavItem active" : "bottomNavItem"} onClick={() => selectTab("upload")}><FileUp size={19} /><span>Upload</span></button>
+        <button className={tab === "favorites" ? "bottomNavItem active" : "bottomNavItem"} onClick={() => selectTab("favorites")}><BookOpen size={19} /><span>Favorites</span></button>
+        <button className="bottomNavItem" onClick={() => setMobileNavOpen(true)}><Menu size={19} /><span>More</span></button>
+      </nav>
 
       <input hidden type="file" multiple
         accept=".pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,text/plain,.md,text/markdown"
@@ -1503,6 +1750,9 @@ export default function App() {
                 <output>{threshold.toFixed(2)}</output>
               </div>
             </div>
+            <button className="secondary settingsCategoryButton" type="button" onClick={() => { setSettings(false); setCategoryError(""); setCategoryManagerOpen(true); }}>
+              <Settings size={15} /> Manage categories
+            </button>
             <div className="modalfoot">
               <button className="secondary" onClick={() => { setTopK(5); setThreshold(0.3); }}>Reset defaults</button>
               <button className="primary" onClick={() => setSettings(false)}>Done</button>
