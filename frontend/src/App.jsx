@@ -11,6 +11,7 @@ import MobileBottomNav from "./components/layout/MobileBottomNav";
 import Sidebar from "./components/layout/Sidebar";
 import HomePage from "./pages/HomePage";
 import FavoritesPage from "./pages/FavoritesPage";
+import SearchHistoryPage from "./pages/SearchHistoryPage";
 import CreateTextDocumentPage from "./pages/CreateTextDocumentPage";
 import UploadDocumentsPage from "./pages/UploadDocumentsPage";
 import SearchDocumentsPage from "./pages/SearchDocumentsPage";
@@ -287,6 +288,8 @@ export default function App() {
   const [searchHistory, setSearchHistory] = useState([]);
   const [searchHistoryLoading, setSearchHistoryLoading] = useState(false);
   const [searchHistoryError, setSearchHistoryError] = useState("");
+  const [searchHistoryBusyId, setSearchHistoryBusyId] = useState(null);
+  const [searchHistoryClearing, setSearchHistoryClearing] = useState(false);
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [documentContent, setDocumentContent] = useState(null);
   const [documentContentLoading, setDocumentContentLoading] = useState(false);
@@ -526,7 +529,8 @@ export default function App() {
   }
 
   async function deleteSearchHistoryEntry(historyId) {
-    if (historyId == null) return;
+    if (historyId == null || searchHistoryBusyId != null || searchHistoryClearing) return;
+    setSearchHistoryBusyId(historyId);
     searchHistoryRequestRef.current += 1;
     setSearchHistoryError("");
     try {
@@ -534,10 +538,12 @@ export default function App() {
       setSearchHistory((current) => current.filter((entry) => entry.id !== historyId));
     } catch (err) {
       setSearchHistoryError(`Could not delete search history entry: ${err.message}`);
-    }
+    } finally { setSearchHistoryBusyId(null); }
   }
 
   async function clearSearchHistory() {
+    if (searchHistoryClearing || searchHistoryBusyId != null) return;
+    setSearchHistoryClearing(true);
     searchHistoryRequestRef.current += 1;
     setSearchHistoryError("");
     try {
@@ -545,7 +551,7 @@ export default function App() {
       setSearchHistory([]);
     } catch (err) {
       setSearchHistoryError(`Could not clear search history: ${err.message}`);
-    }
+    } finally { setSearchHistoryClearing(false); }
   }
 
   function restoreSearchHistoryEntry(entry) {
@@ -1195,7 +1201,7 @@ export default function App() {
     setText("");
     setError("");
   }
-  const pageTitle = ({ home: "Home", chat: "General AI Chat", upload: "Upload Documents", createText: "Create Text Documents", docs: "Search Documents", favorites: "Favorites" })[tab] || "Home";
+  const pageTitle = ({ home: "Home", chat: "General AI Chat", upload: "Upload Documents", createText: "Create Text Documents", docs: "Search Documents", favorites: "Favorites", searchHistory: "Search History" })[tab] || "Home";
 
   return (
     <AppShell
@@ -1206,6 +1212,7 @@ export default function App() {
         startNewChat={() => startNewChat()}
         selectTab={selectTab}
         openSearch={openSearch}
+        refreshSearchHistory={refreshSearchHistory}
         refreshConversations={refreshConversations}
         conversations={conversations}
         currentConversationId={currentConversationId}
@@ -1236,6 +1243,7 @@ export default function App() {
         tab={tab}
         selectTab={selectTab}
         openSearch={openSearch}
+        refreshSearchHistory={refreshSearchHistory}
         onOpenMore={() => setMobileNavOpen(true)}
       />}
       overlays={(
@@ -1401,6 +1409,10 @@ export default function App() {
             onOpenConversation={openConversation}
             selectTab={selectTab}
           />
+        ) : tab === "searchHistory" ? (
+          <SearchHistoryPage entries={searchHistory} loading={searchHistoryLoading} busyId={searchHistoryBusyId} clearing={searchHistoryClearing}
+            error={searchHistoryError} onRefresh={refreshSearchHistory} onRestore={(entry) => entry ? restoreSearchHistoryEntry(entry) : openSearch()}
+            onDelete={deleteSearchHistoryEntry} onClear={clearSearchHistory} />
         ) : tab === "upload" ? (
           <UploadDocumentsPage
             categories={categories}
@@ -1442,6 +1454,12 @@ export default function App() {
             editDisabled={documentEditLoading || documentEditSaving}
             deletingSource={deletingSource}
             downloadUrl={api.documentDownloadUrl}
+            searchHistory={searchHistory}
+            searchHistoryLoading={searchHistoryLoading}
+            searchHistoryError={searchHistoryError}
+            onRefreshSearchHistory={refreshSearchHistory}
+            onRestoreSearchHistory={restoreSearchHistoryEntry}
+            onViewAllSearchHistory={() => { selectTab("searchHistory"); refreshSearchHistory(); }}
           />
         ) : (
           <section className="chat">

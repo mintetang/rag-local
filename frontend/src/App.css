@@ -203,6 +203,31 @@
 .favoriteFilter:hover,.favoriteFilter.active { border-color: #bac4d0; color: #263244; background: #f2f5f8; }
 .favoriteList { display: grid; gap: 8px; }
 .favoriteItem { display: flex; align-items: center; min-width: 0; gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.searchHistoryActions { display: flex; flex-wrap: wrap; gap: 7px; }
+.searchHistoryList { display: grid; gap: 8px; }
+.searchHistoryItem { display: flex; align-items: center; min-width: 0; gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.searchHistoryOpen { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: 11px; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.searchHistoryOpen:disabled { cursor: wait; opacity: .65; }
+.searchHistoryOpen .favoriteInfo { display: flex; flex-direction: column; gap: 4px; }
+.searchHistoryOpen .favoriteInfo b { color: #344154; font-size: 12px; overflow-wrap: anywhere; }
+.searchHistoryOpen .favoriteInfo small { color: #8792a0; font-size: 10px; line-height: 1.5; }
+.searchHistoryTimestamp { display: inline-flex; align-items: center; gap: 5px; }
+.searchHistoryTimestamp svg { flex: 0 0 auto; }
+.recentSearches { margin: 11px 0 15px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.recentSearchesHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.recentSearchesHeader h2 { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: #526071; font-size: 11px; font-weight: 650; }
+.recentSearchesViewAll, .recentSearchesError button { padding: 3px 0; border: 0; color: #536b89; background: transparent; font-size: 10px; text-decoration: underline; text-underline-offset: 2px; }
+.recentSearchesItems { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.recentSearchItem { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 29px; padding: 5px 8px; border: 1px solid #e7ebf0; border-radius: 7px; color: #465366; background: #fafbfc; font-size: 10px; text-align: left; }
+.recentSearchItem span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recentSearchItem:hover { border-color: #c9d2dd; background: #f5f7f9; }
+.recentSearchesState { display: flex; align-items: center; gap: 6px; margin: 7px 0 0; color: #8792a0; font-size: 10px; }
+.recentSearchesError { justify-content: space-between; color: var(--danger); }
+@media (max-width: 680px) {
+  .searchHistoryActions { width: 100%; }
+  .searchHistoryActions > * { flex: 1; justify-content: center; }
+  .searchHistoryItem { align-items: flex-start; padding: 10px; }
+}
 .favoriteOpen { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: 11px; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
 .favoriteIcon { display: flex; flex: 0 0 34px; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; color: #64748b; background: #f1f4f7; }
 .favoriteInfo { display: grid; min-width: 0; gap: 4px; }

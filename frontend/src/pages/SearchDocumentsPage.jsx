@@ -1,7 +1,7 @@
-import { LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { Clock3, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import DocumentList from "../components/documents/DocumentList";
 
-export default function SearchDocumentsPage({ documentSearch, onSearchChange, contentSearchBusy, contentSearchError, documentCategory, onCategoryChange, categories, documentType, onTypeChange, documentSort, onSortChange, docs, visibleDocs, contentResultsBySource, normalizedSearchTerm, onRefresh, onOpenDocument, onRename, onEditText, onDelete, editDisabled, deletingSource, downloadUrl }) {
+export default function SearchDocumentsPage({ documentSearch, onSearchChange, contentSearchBusy, contentSearchError, documentCategory, onCategoryChange, categories, documentType, onTypeChange, documentSort, onSortChange, docs, visibleDocs, contentResultsBySource, normalizedSearchTerm, onRefresh, onOpenDocument, onRename, onEditText, onDelete, editDisabled, deletingSource, downloadUrl, searchHistory = [], searchHistoryLoading, searchHistoryError, onRefreshSearchHistory, onRestoreSearchHistory, onViewAllSearchHistory }) {
   return <section className="docpage searchWorkspace">
     <div className="workspaceHeader"><div><h1>Search &amp; Documents</h1><p>Find documents by filename or indexed content, then open or manage them.</p></div></div>
     <label className="unifiedSearch" htmlFor="unifiedDocumentSearch">
@@ -22,6 +22,13 @@ export default function SearchDocumentsPage({ documentSearch, onSearchChange, co
         {(documentType !== "all" || documentSort !== "relevance") && <button className="clearDocumentFilters" type="button" onClick={() => { onTypeChange("all"); onSortChange("relevance"); }}>Reset advanced filters</button>}
       </div>
     </details>
+    <aside className="recentSearches" aria-label="Recent searches">
+      <div className="recentSearchesHeader"><h2><Clock3 size={15} /> Recent searches</h2><button type="button" className="recentSearchesViewAll" onClick={onViewAllSearchHistory}>View all</button></div>
+      {searchHistoryLoading && !searchHistory.length ? <p className="recentSearchesState"><LoaderCircle className="spin" size={14} /> Loading recent searches...</p>
+        : searchHistoryError ? <div className="recentSearchesState recentSearchesError" role="alert"><span>Recent searches unavailable.</span><button type="button" onClick={onRefreshSearchHistory}>Retry</button></div>
+          : searchHistory.length ? <div className="recentSearchesItems">{searchHistory.slice(0, 5).map((entry) => <button type="button" className="recentSearchItem" key={entry.id} title={entry.query} onClick={() => onRestoreSearchHistory(entry)}><Search size={13} /><span>{entry.query}</span></button>)}</div>
+            : <p className="recentSearchesState">No recent searches yet.</p>}
+    </aside>
     <div className="documentListHeader workspaceListHeader"><div><h2>Documents</h2><small>{visibleDocs.length} of {docs.length} indexed {docs.length === 1 ? "document" : "documents"}</small></div><button className="iconButton" onClick={onRefresh} title="Refresh documents" aria-label="Refresh documents"><RefreshCw size={16} /></button></div>
     <DocumentList docs={docs} visibleDocs={visibleDocs} contentSearchBusy={contentSearchBusy} searchTerm={documentSearch} contentResultsBySource={contentResultsBySource} normalizedSearchTerm={normalizedSearchTerm} onOpenDocument={onOpenDocument} onRename={onRename} onEditText={onEditText} onDelete={onDelete} editDisabled={editDisabled} deletingSource={deletingSource} downloadUrl={downloadUrl} />
   </section>;

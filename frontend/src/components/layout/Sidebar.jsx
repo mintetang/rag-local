@@ -1,5 +1,5 @@
 import {
-  Sparkles, FileText, Plus, MessageSquare, RefreshCw, Pencil, Trash2, Settings, Search, FileUp, X, Star,
+  Sparkles, FileText, Plus, MessageSquare, RefreshCw, Pencil, Trash2, Settings, Search, FileUp, X, Star, Clock3,
 } from "lucide-react";
 
 export default function Sidebar({
@@ -9,6 +9,7 @@ export default function Sidebar({
   startNewChat,
   selectTab,
   openSearch,
+  refreshSearchHistory,
   refreshConversations,
   conversations,
   currentConversationId,
@@ -46,6 +47,9 @@ export default function Sidebar({
         </button>
         <button className={tab === "favorites" ? "nav active" : "nav"} onClick={() => selectTab("favorites")}>
           <Star size={17} /> Favorites
+        </button>
+        <button className={tab === "searchHistory" ? "nav active" : "nav"} onClick={() => { selectTab("searchHistory"); refreshSearchHistory(); }}>
+          <Clock3 size={17} /> Search History
         </button>
         <button className={tab === "chat" ? "nav active" : "nav"} onClick={() => selectTab("chat")}>
           <MessageSquare size={17} /> Chat
