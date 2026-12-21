@@ -11,7 +11,7 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from app.config import settings
 from app.db import connect, ensure_schema
 from app.api.dependencies import get_rag_qa, get_vector_store, get_embeddings
-from app.api.schemas import (AskRequest, RetrieveRequest, UnifiedRetrieveRequest, ConversationCreate, ConversationRename, CategoryCreate, CategoryUpdate, DocumentCategoryUpdate)
+from app.api.schemas import (AskRequest, RetrieveRequest, UnifiedRetrieveRequest, ConversationCreate, ConversationRename, CategoryCreate, CategoryUpdate, DocumentCategoryUpdate, FavoriteCreate, DocumentSearchHistoryCreate)
 from app.file_storage import (
     store_document_file,
     get_document_file,
@@ -831,6 +831,226 @@ def delete_document(source: str, vector_store=Depends(get_vector_store)):
         return {"source": source, "result": result}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+def _favorite_response(cur, favorite_id: UUID):
+    schema = _schema()
+    cur.execute(
+        f'''SELECT f.id, f.document_source, f.conversation_id, f.created_at,
+                   d.category_id, dc.name, d.created_at, d.updated_at,
+                   (SELECT COUNT(*) FROM "{schema}".document_chunks ch
+                    WHERE ch.source = d.source) AS chunk_count,
+                   c.title, c.created_at, c.updated_at,
+                   (SELECT COUNT(*) FROM "{schema}".messages m
+                    WHERE m.conversation_id = c.id) AS message_count
+            FROM "{schema}".favorites f
+            LEFT JOIN "{schema}".documents d ON d.source = f.document_source
+            LEFT JOIN "{schema}".document_categories dc ON dc.id = d.category_id
+            LEFT JOIN "{schema}".conversations c ON c.id = f.conversation_id
+            WHERE f.id = %s
+              AND (d.source IS NOT NULL OR c.id IS NOT NULL)''',
+        (favorite_id,),
+    )
+    row = cur.fetchone()
+    if not row:
+        return None
+    return {
+        "id": str(row[0]),
+        "target_type": "document" if row[1] is not None else "conversation",
+        "document_source": row[1],
+        "conversation_id": str(row[2]) if row[2] is not None else None,
+        "created_at": row[3],
+        "document": ({
+            "source": row[1], "category_id": row[4], "category_name": row[5],
+            "created_at": row[6], "updated_at": row[7], "chunks": int(row[8]),
+        } if row[1] is not None else None),
+        "conversation": ({
+            "id": str(row[2]), "title": row[9], "created_at": row[10],
+            "updated_at": row[11], "message_count": int(row[12]),
+        } if row[2] is not None else None),
+    }
+
+
+@router.get("/favorites")
+def list_favorites():
+    schema = _schema()
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f'''SELECT f.id
+                        FROM "{schema}".favorites f
+                        LEFT JOIN "{schema}".documents d ON d.source = f.document_source
+                        LEFT JOIN "{schema}".conversations c ON c.id = f.conversation_id
+                        WHERE d.source IS NOT NULL OR c.id IS NOT NULL
+                        ORDER BY f.created_at DESC, f.id DESC'''
+                )
+                favorite_ids = [row[0] for row in cur.fetchall()]
+                favorites = [item for favorite_id in favorite_ids
+                             if (item := _favorite_response(cur, favorite_id)) is not None]
+        return favorites
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not list favorites.") from exc
+
+
+@router.post("/favorites")
+def create_favorite(request: FavoriteCreate):
+    document_source = request.document_source
+    if document_source is not None:
+        document_source = document_source.strip()
+        if not document_source:
+            raise HTTPException(status_code=400, detail="Document source cannot be blank.")
+    if (document_source is None) == (request.conversation_id is None):
+        raise HTTPException(status_code=400, detail="Provide exactly one document_source or conversation_id.")
+
+    schema = _schema()
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                if document_source is not None:
+                    cur.execute(f'SELECT 1 FROM "{schema}".documents WHERE source = %s', (document_source,))
+                    if not cur.fetchone():
+                        raise HTTPException(status_code=404, detail="Document not found.")
+                    cur.execute(
+                        f'''INSERT INTO "{schema}".favorites(document_source)
+                            VALUES (%s)
+                            ON CONFLICT (document_source) WHERE document_source IS NOT NULL
+                            DO UPDATE SET document_source = EXCLUDED.document_source
+                            RETURNING id''',
+                        (document_source,),
+                    )
+                else:
+                    cur.execute(f'SELECT 1 FROM "{schema}".conversations WHERE id = %s', (request.conversation_id,))
+                    if not cur.fetchone():
+                        raise HTTPException(status_code=404, detail="Conversation not found.")
+                    cur.execute(
+                        f'''INSERT INTO "{schema}".favorites(conversation_id)
+                            VALUES (%s)
+                            ON CONFLICT (conversation_id) WHERE conversation_id IS NOT NULL
+                            DO UPDATE SET conversation_id = EXCLUDED.conversation_id
+                            RETURNING id''',
+                        (request.conversation_id,),
+                    )
+                favorite_id = cur.fetchone()[0]
+                favorite = _favorite_response(cur, favorite_id)
+            conn.commit()
+        if favorite is None:
+            raise HTTPException(status_code=404, detail="Favorite target no longer exists.")
+        return favorite
+    except HTTPException:
+        raise
+    except ForeignKeyViolation as exc:
+        raise HTTPException(status_code=404, detail="Favorite target no longer exists.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not save favorite.") from exc
+
+
+@router.delete("/favorites/{favorite_id}")
+def delete_favorite(favorite_id: UUID):
+    schema = _schema()
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f'DELETE FROM "{schema}".favorites WHERE id = %s', (favorite_id,))
+                deleted = cur.rowcount
+            conn.commit()
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Favorite not found.")
+        return {"id": str(favorite_id), "result": "deleted"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not delete favorite.") from exc
+
+
+SEARCH_HISTORY_ADVISORY_LOCK_KEY = 165053101
+
+
+@router.get("/search-history")
+def list_document_search_history():
+    schema = _schema()
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f'''SELECT id, query, category_filter, file_type_filter, sort_option, created_at
+                        FROM "{schema}".document_search_history
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT 30'''
+                )
+                rows = cur.fetchall()
+        return [{"id": row[0], "query": row[1], "category_filter": row[2],
+                 "file_type_filter": row[3], "sort_option": row[4], "created_at": row[5]}
+                for row in rows]
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not list document search history.") from exc
+
+
+@router.post("/search-history")
+def create_document_search_history(request: DocumentSearchHistoryCreate):
+    query = request.query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Search query cannot be blank.")
+    schema = _schema()
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                # All search-history writers must acquire this stable transaction lock before inserting.
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (SEARCH_HISTORY_ADVISORY_LOCK_KEY,))
+                cur.execute(
+                    f'''INSERT INTO "{schema}".document_search_history
+                        (query, category_filter, file_type_filter, sort_option, created_at)
+                        VALUES (%s, %s, %s, %s, clock_timestamp())
+                        RETURNING id, query, category_filter, file_type_filter, sort_option, created_at''',
+                    (query, request.category_filter, request.file_type_filter, request.sort_option),
+                )
+                row = cur.fetchone()
+                cur.execute(
+                    f'''DELETE FROM "{schema}".document_search_history
+                        WHERE id IN (
+                            SELECT id FROM "{schema}".document_search_history
+                            ORDER BY created_at DESC, id DESC
+                            OFFSET 30
+                        )'''
+                )
+            conn.commit()
+        return {"id": row[0], "query": row[1], "category_filter": row[2],
+                "file_type_filter": row[3], "sort_option": row[4], "created_at": row[5]}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not save document search history.") from exc
+
+
+@router.delete("/search-history/{history_id}")
+def delete_document_search_history(history_id: int):
+    schema = _schema()
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f'DELETE FROM "{schema}".document_search_history WHERE id = %s', (history_id,))
+                deleted = cur.rowcount
+            conn.commit()
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Search history entry not found.")
+        return {"id": history_id, "result": "deleted"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not delete search history entry.") from exc
+
+
+@router.delete("/search-history")
+def clear_document_search_history():
+    schema = _schema()
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(%s)", (SEARCH_HISTORY_ADVISORY_LOCK_KEY,))
+                cur.execute(f'DELETE FROM "{schema}".document_search_history')
+                deleted = cur.rowcount
+            conn.commit()
+        return {"result": "cleared", "deleted_count": deleted}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not clear document search history.") from exc
 
 
 @router.post("/retrieve")

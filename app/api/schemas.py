@@ -46,3 +46,15 @@ class DocumentCategoryUpdate(BaseModel):
 
 class DocumentRename(BaseModel):
     new_filename: str = Field(..., min_length=1, max_length=255)
+
+
+class FavoriteCreate(BaseModel):
+    document_source: str | None = Field(default=None, min_length=1, max_length=255)
+    conversation_id: UUID | None = None
+
+
+class DocumentSearchHistoryCreate(BaseModel):
+    query: str = Field(..., min_length=1, max_length=200)
+    category_filter: str = Field(default="all", pattern=r"^(all|[1-9][0-9]*)$")
+    file_type_filter: Literal["all", "pdf", "docx", "txt", "md"] = "all"
+    sort_option: Literal["relevance", "name", "updated", "created"] = "relevance"

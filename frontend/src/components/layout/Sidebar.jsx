@@ -1,5 +1,5 @@
 import {
-  Sparkles, FileText, Plus, MessageSquare, RefreshCw, Pencil, Trash2, Settings, Search, FileUp, X,
+  Sparkles, FileText, Plus, MessageSquare, RefreshCw, Pencil, Trash2, Settings, Search, FileUp, X, Star,
 } from "lucide-react";
 
 export default function Sidebar({
@@ -22,6 +22,8 @@ export default function Sidebar({
   openDocumentDetails,
   health,
   onOpenSettings,
+  favorites = [], favoritesBusy, favoritesLoading, favoritesError,
+  onAddConversationFavorite, onRemoveFavorite,
 }) {
   return (
     <>
@@ -41,6 +43,9 @@ export default function Sidebar({
         </button>
         <button className={tab === "docs" ? "nav active" : "nav"} onClick={openSearch}>
           <Search size={17} /> Search Documents
+        </button>
+        <button className={tab === "favorites" ? "nav active" : "nav"} onClick={() => selectTab("favorites")}>
+          <Star size={17} /> Favorites
         </button>
         <button className={tab === "chat" ? "nav active" : "nav"} onClick={() => selectTab("chat")}>
           <MessageSquare size={17} /> Chat
@@ -72,6 +77,15 @@ export default function Sidebar({
                 <span>{conversation.title || "Untitled conversation"}</span>
               </button>
               <div className="conversationActions">
+                {(() => {
+                  const favorite = favorites.find((item) => item.target_type === "conversation" && item.conversation_id === conversation.id);
+                  return <button title={favorite ? "Remove conversation favorite" : "Add conversation favorite"}
+                    aria-label={favorite ? "Remove conversation favorite" : "Add conversation favorite"}
+                    aria-pressed={Boolean(favorite)} disabled={favoritesBusy || favoritesLoading}
+                    onClick={() => favorite ? onRemoveFavorite(favorite.id) : onAddConversationFavorite(conversation.id)}>
+                    <Star size={13} fill={favorite ? "currentColor" : "none"} />
+                  </button>;
+                })()}
                 <button title="Rename conversation" aria-label="Rename conversation"
                   onClick={() => renameConversation(conversation)}><Pencil size={13} /></button>
                 <button title="Delete conversation" aria-label="Delete conversation"
@@ -79,6 +93,7 @@ export default function Sidebar({
               </div>
             </div>
           )) : <div className="miniDoc">No conversations yet.</div>}
+          {favoritesError && <small className="favoriteActionError" role="alert">{favoritesError}</small>}
         </div>
 
         <div className="kbtitle">

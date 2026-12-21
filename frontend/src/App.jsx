@@ -254,6 +254,10 @@ export default function App() {
   const [categoryError, setCategoryError] = useState("");
   const [documentCategoryDraft, setDocumentCategoryDraft] = useState("");
   const [conversations, setConversations] = useState([]);
+  const [favorites, setFavorites] = useState([]);
+  const [favoritesLoading, setFavoritesLoading] = useState(false);
+  const [favoritesBusy, setFavoritesBusy] = useState(false);
+  const [favoritesError, setFavoritesError] = useState("");
   const [currentConversationId, setCurrentConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [selectedChatTask, setSelectedChatTask] = useState("");
@@ -280,6 +284,9 @@ export default function App() {
   const [contentSearchError, setContentSearchError] = useState("");
   const [documentType, setDocumentType] = useState("all");
   const [documentSort, setDocumentSort] = useState("relevance");
+  const [searchHistory, setSearchHistory] = useState([]);
+  const [searchHistoryLoading, setSearchHistoryLoading] = useState(false);
+  const [searchHistoryError, setSearchHistoryError] = useState("");
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [documentContent, setDocumentContent] = useState(null);
   const [documentContentLoading, setDocumentContentLoading] = useState(false);
@@ -298,6 +305,8 @@ export default function App() {
   const composerRef = useRef(null);
   const dropDepth = useRef(0);
   const contentSearchRequestRef = useRef(0);
+  const searchHistoryRequestRef = useRef(0);
+  const restoredSearchSignatureRef = useRef(null);
   const createdTextSaveRef = useRef(false);
 
   const filteredDocs = docs
@@ -366,6 +375,19 @@ export default function App() {
     });
   }
 
+  const visibleDocsWithFavorites = visibleDocs.map((doc) => {
+    const source = String(doc.source || doc.name || "Untitled document");
+    const favorite = favorites.find((item) => item.target_type === "document" && item.document_source === source);
+    return {
+      ...doc,
+      favoriteId: favorite?.id,
+      favoriteBusy: favoritesBusy,
+      favoriteLoading: favoritesLoading,
+      favoriteError: favoritesError,
+      onToggleFavorite: () => toggleDocumentFavorite(source),
+    };
+  });
+
   async function refresh() {
     try {
       const [healthData, docsData, conversationData, categoryData] = await Promise.all([
@@ -401,7 +423,156 @@ export default function App() {
     }
   }
 
+  async function refreshFavorites() {
+    setFavoritesLoading(true);
+    setFavoritesError("");
+    try {
+      const data = await api.favorites();
+      setFavorites(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setFavoritesError(`Could not load favorites: ${err.message}`);
+    } finally {
+      setFavoritesLoading(false);
+    }
+  }
+
+  async function saveFavorite(payload) {
+    setFavoritesBusy(true);
+    setFavoritesError("");
+    try {
+      const favorite = await api.createFavorite(payload);
+      setFavorites((current) => {
+        const sameTarget = (item) => favorite.target_type === "document"
+          ? item.target_type === "document" && item.document_source === favorite.document_source
+          : item.target_type === "conversation" && item.conversation_id === favorite.conversation_id;
+        const existingIndex = current.findIndex((item) => item.id === favorite.id || sameTarget(item));
+        if (existingIndex < 0) return [favorite, ...current];
+        return current.map((item, index) => index === existingIndex ? favorite : item);
+      });
+      return favorite;
+    } catch (err) {
+      setFavoritesError(`Could not save favorite: ${err.message}`);
+      return null;
+    } finally {
+      setFavoritesBusy(false);
+    }
+  }
+
+  function addDocumentFavorite(source) {
+    if (!source) return Promise.resolve(null);
+    return saveFavorite({ document_source: source });
+  }
+
+  function addConversationFavorite(conversationId) {
+    if (!conversationId) return Promise.resolve(null);
+    return saveFavorite({ conversation_id: conversationId });
+  }
+
+  async function removeFavorite(favoriteId) {
+    if (!favoriteId) return;
+    setFavoritesBusy(true);
+    setFavoritesError("");
+    try {
+      await api.deleteFavorite(favoriteId);
+      setFavorites((current) => current.filter((favorite) => favorite.id !== favoriteId));
+    } catch (err) {
+      setFavoritesError(`Could not remove favorite: ${err.message}`);
+    } finally {
+      setFavoritesBusy(false);
+    }
+  }
+
+  function toggleDocumentFavorite(source) {
+    const existing = favorites.find((favorite) => favorite.target_type === "document" && favorite.document_source === source);
+    return existing ? removeFavorite(existing.id) : addDocumentFavorite(source);
+  }
+
+  async function refreshSearchHistory() {
+    const requestId = ++searchHistoryRequestRef.current;
+    setSearchHistoryLoading(true);
+    setSearchHistoryError("");
+    try {
+      const data = await api.searchHistory();
+      if (requestId === searchHistoryRequestRef.current) {
+        setSearchHistory(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      if (requestId === searchHistoryRequestRef.current) {
+        setSearchHistoryError(`Could not load search history: ${err.message}`);
+      }
+    } finally {
+      if (requestId === searchHistoryRequestRef.current) setSearchHistoryLoading(false);
+    }
+  }
+
+  async function recordSearchHistory(query, filters = {}) {
+    const normalizedQuery = String(query ?? "").trim();
+    if (!normalizedQuery) return null;
+    searchHistoryRequestRef.current += 1;
+    setSearchHistoryError("");
+    try {
+      const entry = await api.createSearchHistory({
+        query: normalizedQuery,
+        category_filter: filters.categoryFilter ?? documentCategory,
+        file_type_filter: filters.fileTypeFilter ?? documentType,
+        sort_option: filters.sortOption ?? documentSort,
+      });
+      setSearchHistory((current) => [entry, ...current.filter((item) => item.id !== entry.id)].slice(0, 30));
+      return entry;
+    } catch (err) {
+      setSearchHistoryError(`Could not record search: ${err.message}`);
+      return null;
+    }
+  }
+
+  async function deleteSearchHistoryEntry(historyId) {
+    if (historyId == null) return;
+    searchHistoryRequestRef.current += 1;
+    setSearchHistoryError("");
+    try {
+      await api.deleteSearchHistory(historyId);
+      setSearchHistory((current) => current.filter((entry) => entry.id !== historyId));
+    } catch (err) {
+      setSearchHistoryError(`Could not delete search history entry: ${err.message}`);
+    }
+  }
+
+  async function clearSearchHistory() {
+    searchHistoryRequestRef.current += 1;
+    setSearchHistoryError("");
+    try {
+      await api.clearSearchHistory();
+      setSearchHistory([]);
+    } catch (err) {
+      setSearchHistoryError(`Could not clear search history: ${err.message}`);
+    }
+  }
+
+  function restoreSearchHistoryEntry(entry) {
+    if (!entry) return;
+    const query = String(entry.query ?? "");
+    const categoryFilter = entry.category_filter || "all";
+    const fileTypeFilter = entry.file_type_filter || "all";
+    const sortOption = entry.sort_option || "relevance";
+    const searchInputsChange = query !== documentSearch || categoryFilter !== documentCategory || fileTypeFilter !== documentType;
+    restoredSearchSignatureRef.current = searchInputsChange
+      ? JSON.stringify([query.trim(), categoryFilter, fileTypeFilter, sortOption])
+      : null;
+    invalidateContentSearch();
+    setDocumentSearch(query);
+    setDocumentCategory(categoryFilter);
+    setDocumentType(fileTypeFilter);
+    setDocumentSort(sortOption);
+    setTab("docs");
+    setMobileNavOpen(false);
+  }
+
   useEffect(() => { refresh(); }, []);
+
+  useEffect(() => {
+    refreshFavorites();
+    refreshSearchHistory();
+  }, []);
 
   useEffect(() => {
     const query = documentSearch.trim();
@@ -421,6 +592,18 @@ export default function App() {
         const response = await api.searchDocumentContent(query);
         if (requestId === contentSearchRequestRef.current) {
           setContentSearchResults(Array.isArray(response?.results) ? response.results : []);
+          const historySignature = JSON.stringify([query, documentCategory, documentType, documentSort]);
+          if (restoredSearchSignatureRef.current === historySignature) {
+            restoredSearchSignatureRef.current = null;
+          } else {
+            restoredSearchSignatureRef.current = null;
+            void recordSearchHistory(query, {
+              categoryFilter: documentCategory,
+              fileTypeFilter: documentType,
+              sortOption: documentSort,
+            });
+          }
+
         }
       } catch (err) {
         if (requestId === contentSearchRequestRef.current) {
@@ -524,6 +707,7 @@ export default function App() {
       await api.deleteConversation(conversation.id);
       if (currentConversationId === conversation.id) startNewChat();
       await refreshConversations();
+      await refreshFavorites();
     } catch (err) {
       setError(`Conversation deletion failed: ${err.message}`);
     }
@@ -879,6 +1063,7 @@ export default function App() {
       if (selectedSource === source) setSelectedSource("");
       setRecentlyUploadedSources((current) => current.filter((name) => name !== source));
       await refresh();
+      await refreshFavorites();
       setSuccessNotice(`Deleted "${source}". The indexed content and original file were removed.`);
     } catch (err) {
       setDeleteTarget(null);
@@ -929,6 +1114,7 @@ export default function App() {
       }
 
       try { await refresh(); } catch { /* The rename itself has already succeeded. */ }
+      await refreshFavorites();
       setSuccessNotice(`Renamed "${oldName}" to "${newName}". Indexed chunks and embeddings were preserved.`);
     } catch (err) {
       setError(`Rename failed: ${err.message}`);
@@ -989,15 +1175,18 @@ export default function App() {
     setContentSearchBusy(Boolean(documentSearch.trim()));
   }
   function updateDocumentSearch(value) {
+    restoredSearchSignatureRef.current = null;
     invalidateContentSearch();
     setContentSearchBusy(Boolean(value.trim()));
     setDocumentSearch(value);
   }
   function updateDocumentCategory(value) {
+    restoredSearchSignatureRef.current = null;
     invalidateContentSearch();
     setDocumentCategory(value);
   }
   function updateDocumentType(value) {
+    restoredSearchSignatureRef.current = null;
     invalidateContentSearch();
     setDocumentType(value);
   }
@@ -1025,6 +1214,12 @@ export default function App() {
         openConversation={openConversation}
         renameConversation={renameConversation}
         removeConversation={removeConversation}
+        favorites={favorites}
+        favoritesBusy={favoritesBusy}
+        favoritesLoading={favoritesLoading}
+        favoritesError={favoritesError}
+        onAddConversationFavorite={addConversationFavorite}
+        onRemoveFavorite={removeFavorite}
         refresh={refresh}
         docs={docs}
         openDocumentDetails={openDocumentDetails}
@@ -1078,6 +1273,11 @@ export default function App() {
             onRefreshPreview={openDocumentDetails}
             downloadUrl={api.documentDownloadUrl}
             viewUrl={api.documentViewUrl}
+            favoriteId={favorites.find((favorite) => favorite.target_type === "document" && favorite.document_source === selectedDocument)?.id}
+            favoritesBusy={favoritesBusy}
+            favoritesLoading={favoritesLoading}
+            favoritesError={favoritesError}
+            onToggleFavorite={toggleDocumentFavorite}
           />
 
           {successNotice && (
@@ -1190,7 +1390,17 @@ export default function App() {
             onBackHome={() => selectTab("home")}
           />
         ) : tab === "favorites" ? (
-          <FavoritesPage selectTab={selectTab} />
+          <FavoritesPage
+            favorites={favorites}
+            favoritesLoading={favoritesLoading}
+            favoritesBusy={favoritesBusy}
+            favoritesError={favoritesError}
+            onRefresh={refreshFavorites}
+            onRemoveFavorite={removeFavorite}
+            onOpenDocument={openDocumentDetails}
+            onOpenConversation={openConversation}
+            selectTab={selectTab}
+          />
         ) : tab === "upload" ? (
           <UploadDocumentsPage
             categories={categories}
@@ -1221,7 +1431,7 @@ export default function App() {
             documentSort={documentSort}
             onSortChange={setDocumentSort}
             docs={docs}
-            visibleDocs={visibleDocs}
+            visibleDocs={visibleDocsWithFavorites}
             contentResultsBySource={contentResultsBySource}
             normalizedSearchTerm={normalizedSearchTerm}
             onRefresh={refresh}

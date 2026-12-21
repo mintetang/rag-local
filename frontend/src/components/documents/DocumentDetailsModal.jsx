@@ -1,6 +1,6 @@
-import { BookOpen, CheckCircle2, Download, LoaderCircle, MessageSquare, Pencil, RefreshCw, Trash2, X } from "lucide-react";
+import { BookOpen, Download, LoaderCircle, MessageSquare, Pencil, RefreshCw, Star, Trash2, X } from "lucide-react";
 
-export default function DocumentDetailsModal({ selectedDocument, onClose, documentContent, docs, documentEditLoading, documentEditSaving, onRename, onStartEditingText, busy, historyLoading, onAskQuestion, deletingSource, onDelete, documentEditError, documentEditMode, onCancelEditingText, onSaveText, documentEditText, onDocumentEditTextChange, documentContentLoading, documentContentError, getChunkText, onRefreshPreview, downloadUrl, viewUrl }) {
+export default function DocumentDetailsModal({ selectedDocument, onClose, documentContent, docs, documentEditLoading, documentEditSaving, onRename, onStartEditingText, busy, historyLoading, onAskQuestion, deletingSource, onDelete, documentEditError, documentEditMode, onCancelEditingText, onSaveText, documentEditText, onDocumentEditTextChange, documentContentLoading, documentContentError, getChunkText, onRefreshPreview, downloadUrl, viewUrl, favoriteId, favoritesBusy, favoritesLoading, favoritesError, onToggleFavorite }) {
   if (!selectedDocument) return null;
   return <div className="overlay documentDetailOverlay" onClick={onClose}>
     <div className="modal documentDetailModal" role="dialog" aria-modal="true" aria-labelledby="documentDetailTitle" onClick={(event) => event.stopPropagation()}>
@@ -13,6 +13,9 @@ export default function DocumentDetailsModal({ selectedDocument, onClose, docume
         <div><small>Indexed chunks</small><b>{documentContent?.chunk_count ?? docs.find((doc) => (doc.source || doc.name) === selectedDocument)?.chunks ?? "–"}</b></div>
       </div>
       <div className="documentDetailActions">
+        <button className="secondary" type="button" onClick={() => onToggleFavorite(selectedDocument)} disabled={favoritesBusy || favoritesLoading} aria-pressed={Boolean(favoriteId)}>
+          <Star size={15} fill={favoriteId ? "currentColor" : "none"} /> {favoriteId ? "Remove favorite" : "Add to favorites"}
+        </button>
         <button className="secondary" type="button" onClick={() => onRename(selectedDocument)}><Pencil size={15} /> Rename</button>
         {selectedDocument.toLowerCase().endsWith(".txt") && <button className="secondary" type="button" onClick={() => onStartEditingText(selectedDocument)} disabled={documentEditLoading || documentEditSaving}>{documentEditLoading ? <LoaderCircle className="spin" size={15} /> : <Pencil size={15} />} Edit TXT</button>}
         {/\.(pdf|docx|txt|md)$/i.test(selectedDocument) && <a className="download" href={downloadUrl(selectedDocument)} download={selectedDocument}><Download size={15} /> Download original</a>}
@@ -20,6 +23,7 @@ export default function DocumentDetailsModal({ selectedDocument, onClose, docume
         <button className="secondary" type="button" onClick={() => onAskQuestion(selectedDocument)} disabled={busy || historyLoading}><MessageSquare size={15} /> Ask Question</button>
         <button className="delete" type="button" onClick={() => onDelete(selectedDocument)} disabled={Boolean(deletingSource)}><Trash2 size={15} /> Delete</button>
       </div>
+      {favoritesError && <p className="favoriteActionError" role="alert">{favoritesError}</p>}
       {documentEditError && <p className="documentPreviewError">{documentEditError}</p>}
       {documentEditMode ? <section className="documentPreview" aria-label="Edit TXT document content">
         <div className="documentPreviewHeader"><div><b>Edit TXT content</b><small>Save to update and re-index this TXT document.</small></div></div>

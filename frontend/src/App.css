@@ -198,6 +198,23 @@
 .homeStatus { display: flex; align-items: center; gap: 8px; margin-top: 24px; color: #667284; font-size: 11px; }
 .homeStatus > span { margin-left: auto; }
 .favoritesPage { max-width: 900px; }
+.favoriteFilters { display: flex; gap: 7px; margin: 0 0 14px; }
+.favoriteFilter { min-height: 34px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; color: #667284; background: #fff; font: inherit; font-size: 11px; cursor: pointer; }
+.favoriteFilter:hover,.favoriteFilter.active { border-color: #bac4d0; color: #263244; background: #f2f5f8; }
+.favoriteList { display: grid; gap: 8px; }
+.favoriteItem { display: flex; align-items: center; min-width: 0; gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.favoriteOpen { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: 11px; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.favoriteIcon { display: flex; flex: 0 0 34px; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; color: #64748b; background: #f1f4f7; }
+.favoriteInfo { display: grid; min-width: 0; gap: 4px; }
+.favoriteInfo b { overflow: hidden; color: #293445; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.favoriteInfo small { color: #7b8795; font-size: 10px; line-height: 1.4; }
+.favoriteRemove { display: flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 6px; color: #8993a1; background: transparent; cursor: pointer; }
+.favoriteRemove:hover { color: #a35a5a; background: #f8f2f2; }
+.favoriteRemove:disabled { opacity: .5; cursor: not-allowed; }
+.favoriteState { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 90px; color: #758192; font-size: 12px; }
+.favoriteError,.favoriteActionError { color: #a44747; font-size: 11px; line-height: 1.45; }
+.favoriteError { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; padding: 10px; border: 1px solid #f0dada; border-radius: 8px; background: #fff8f8; }
+.favoriteActionError { margin: 5px 0 0; }
 .createTextPage { max-width: 860px; }
 .createTextHeading { align-items: center; }
 .createTextForm { display: grid; gap: 16px; padding: 18px; border: 1px solid var(--line); border-radius: 11px; background: #fff; }
