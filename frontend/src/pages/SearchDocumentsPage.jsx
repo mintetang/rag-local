@@ -19,7 +19,7 @@ export default function SearchDocumentsPage({ documentSearch, onSearchChange, co
       <div className="advancedFilterControls">
         <label className="documentFilterSelect"><span>File type</span><select value={documentType} onChange={(event) => onTypeChange(event.target.value)} aria-label="Filter documents by file type"><option value="all">All types</option><option value="pdf">PDF</option><option value="docx">DOCX</option><option value="txt">TXT</option><option value="md">Markdown</option></select></label>
         <label className="documentFilterSelect"><span>Sort by</span><select value={documentSort} onChange={(event) => onSortChange(event.target.value)} aria-label="Sort documents"><option value="relevance">Relevance</option><option value="name">Filename A–Z</option><option value="updated">Recently updated</option><option value="created">Recently added</option></select></label>
-        {(documentType !== "all" || documentSort !== "relevance") && <button className="clearDocumentFilters" type="button" onClick={() => { onTypeChange("all"); onSortChange("relevance"); }}>Reset advanced filters</button>}
+        {(documentType !== "all" || documentSort !== "created") && <button className="clearDocumentFilters" type="button" onClick={() => { onTypeChange("all"); onSortChange("created"); }}>Reset advanced filters</button>}
       </div>
     </details>
     <aside className="recentSearches" aria-label="Recent searches">

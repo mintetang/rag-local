@@ -284,7 +284,7 @@ export default function App() {
   const [contentSearchBusy, setContentSearchBusy] = useState(false);
   const [contentSearchError, setContentSearchError] = useState("");
   const [documentType, setDocumentType] = useState("all");
-  const [documentSort, setDocumentSort] = useState("relevance");
+  const [documentSort, setDocumentSort] = useState("created");
   const [searchHistory, setSearchHistory] = useState([]);
   const [searchHistoryLoading, setSearchHistoryLoading] = useState(false);
   const [searchHistoryError, setSearchHistoryError] = useState("");
@@ -559,7 +559,7 @@ export default function App() {
     const query = String(entry.query ?? "");
     const categoryFilter = entry.category_filter || "all";
     const fileTypeFilter = entry.file_type_filter || "all";
-    const sortOption = entry.sort_option || "relevance";
+    const sortOption = entry.sort_option || "created";
     const searchInputsChange = query !== documentSearch || categoryFilter !== documentCategory || fileTypeFilter !== documentType;
     restoredSearchSignatureRef.current = searchInputsChange
       ? JSON.stringify([query.trim(), categoryFilter, fileTypeFilter, sortOption])
