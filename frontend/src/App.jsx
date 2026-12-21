@@ -12,6 +12,13 @@ import Sidebar from "./components/layout/Sidebar";
 import HomePage from "./pages/HomePage";
 import FavoritesPage from "./pages/FavoritesPage";
 import CreateTextDocumentPage from "./pages/CreateTextDocumentPage";
+import UploadDocumentsPage from "./pages/UploadDocumentsPage";
+import SearchDocumentsPage from "./pages/SearchDocumentsPage";
+import DocumentDetailsModal from "./components/documents/DocumentDetailsModal";
+import CategoryManagerModal from "./components/documents/CategoryManagerModal";
+import ChatWelcome from "./components/chat/ChatWelcome";
+import ChatMessageList from "./components/chat/ChatMessageList";
+import ChatComposer from "./components/chat/ChatComposer";
 import "./App.css";
 
 function renderInlineMarkdown(text, keyPrefix = "md") {
@@ -1045,88 +1052,33 @@ export default function App() {
 
           {error && <div className="errorToast"><span>{error}</span><button onClick={() => setError("")}><X size={15} /></button></div>}
 
-          {selectedDocument && (
-            <div className="overlay documentDetailOverlay" onClick={closeDocumentDetails}>
-              <div className="modal documentDetailModal" role="dialog" aria-modal="true"
-                aria-labelledby="documentDetailTitle" onClick={(event) => event.stopPropagation()}>
-                <div className="modalhead">
-                  <div><h2 id="documentDetailTitle">Document details</h2><p>{selectedDocument}</p></div>
-                  <button onClick={closeDocumentDetails} aria-label="Close document details"><X /></button>
-                </div>
-                <div className="documentDetailMeta">
-                  <div><small>File type</small><b>{selectedDocument.includes(".") ? selectedDocument.split(".").pop().toUpperCase() : "Unknown"}</b></div>
-                  <div><small>Indexed chunks</small><b>{documentContent?.chunk_count ?? docs.find((doc) => (doc.source || doc.name) === selectedDocument)?.chunks ?? "–"}</b></div>
-                </div>
-                <div className="documentDetailActions">
-                  <button className="secondary" type="button" onClick={() => renameDocument(selectedDocument)}><Pencil size={15} /> Rename</button>
-                  {selectedDocument.toLowerCase().endsWith(".txt") && (
-                    <button className="secondary" type="button" onClick={() => startEditingDocumentText(selectedDocument)} disabled={documentEditLoading || documentEditSaving}>
-                      {documentEditLoading ? <LoaderCircle className="spin" size={15} /> : <Pencil size={15} />}
-                      Edit TXT
-                    </button>
-                  )}
-                  { /\.(pdf|docx|txt|md)$/i.test(selectedDocument) && <a className="download" href={api.documentDownloadUrl(selectedDocument)} download={selectedDocument}><Download size={15} /> Download original</a> }
-                  {selectedDocument.toLowerCase().endsWith(".pdf") && <a className="download" href={api.documentViewUrl(selectedDocument, 1)} target="_blank" rel="noopener noreferrer"><BookOpen size={15} /> View PDF</a>}
-                  <button className="secondary" type="button" onClick={() => askQuestionAboutDocument(selectedDocument)} disabled={busy || historyLoading}>
-                    <MessageSquare size={15} /> Ask Question
-                  </button>
-                  <button className="delete" type="button" onClick={() => requestDocumentDelete(selectedDocument)} disabled={Boolean(deletingSource)}>
-                    <Trash2 size={15} /> Delete
-                  </button>
-                </div>
-                {documentEditError && <p className="documentPreviewError">{documentEditError}</p>}
-                {documentEditMode ? (
-                  <section className="documentPreview" aria-label="Edit TXT document content">
-                    <div className="documentPreviewHeader">
-                      <div><b>Edit TXT content</b><small>Save to update and re-index this TXT document.</small></div>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, margin: "8px 0" }}>
-                      <button className="secondary" type="button" onClick={cancelEditingDocumentText} disabled={documentEditSaving}>Cancel</button>
-                      <button className="primary" type="button" onClick={saveDocumentText}
-                        disabled={documentEditSaving || !documentEditText.trim()}>
-                        {documentEditSaving ? <><LoaderCircle className="spin" size={15} /> Saving and indexing…</> : "Save changes"}
-                      </button>
-                    </div>
-                    <textarea value={documentEditText}
-                      onChange={(event) => setDocumentEditText(event.target.value)}
-                      disabled={documentEditSaving} aria-label="TXT document content"
-                      style={{ width: "100%", height: "min(38vh, 280px)", minHeight: 160, maxHeight: "45vh", resize: "vertical", boxSizing: "border-box", padding: 12, border: "1px solid var(--border, #d9dee7)", borderRadius: 8, background: "var(--panel, #fff)", color: "inherit", fontSize: 13, lineHeight: 1.45, fontFamily: "Consolas, 'Courier New', monospace" }} />
-                  </section>
-                ) : (
-                  <>
-                    <div className="documentPreviewHeader">
-                      <div><b>Extracted content preview</b><small>Read-only view of the text indexed for this document</small></div>
-                      {documentContent && <span>{documentContent.chunks?.length ?? 0} chunks</span>}
-                    </div>
-                    <div className="documentPreview" aria-live="polite">
-                      {documentContentLoading ? (
-                        <p className="documentPreviewState"><LoaderCircle className="spin" size={15} /> Loading indexed content…</p>
-                      ) : documentContentError ? (
-                        <p className="documentPreviewError">{documentContentError}</p>
-                      ) : documentContent?.chunks?.length ? (
-                        documentContent.chunks.map((chunk, index) => {
-                          const chunkText = getChunkText(chunk);
-                          const page = chunk?.page ?? chunk?.page_number;
-                          return <article className="previewChunk" key={chunk?.id || chunk?.chunk_id || `${selectedDocument}-${index}`}>
-                            <div className="previewChunkHeader"><b>Chunk {index + 1}</b>{page != null && <span>Page {page}</span>}</div>
-                            <p>{chunkText || "Text content is not available in the returned chunk fields."}</p>
-                          </article>;
-                        })
-                      ) : documentContent ? (
-                        <p className="documentPreviewState">No indexed text chunks were returned for this document.</p>
-                      ) : (
-                        <p className="documentPreviewState">Document content has not been loaded.</p>
-                      )}
-                    </div>
-                  </>
-                )}
-                <div className="modalfoot">
-                  <button className="secondary" type="button" onClick={() => openDocumentDetails(selectedDocument)}><RefreshCw size={14} /> Refresh preview</button>
-                  <button className="primary" type="button" onClick={closeDocumentDetails}>Close</button>
-                </div>
-              </div>
-            </div>
-          )}
+          <DocumentDetailsModal
+            selectedDocument={selectedDocument}
+            onClose={closeDocumentDetails}
+            documentContent={documentContent}
+            docs={docs}
+            documentEditLoading={documentEditLoading}
+            documentEditSaving={documentEditSaving}
+            onRename={renameDocument}
+            onStartEditingText={startEditingDocumentText}
+            busy={busy}
+            historyLoading={historyLoading}
+            onAskQuestion={askQuestionAboutDocument}
+            deletingSource={deletingSource}
+            onDelete={requestDocumentDelete}
+            documentEditError={documentEditError}
+            documentEditMode={documentEditMode}
+            onCancelEditingText={cancelEditingDocumentText}
+            onSaveText={saveDocumentText}
+            documentEditText={documentEditText}
+            onDocumentEditTextChange={setDocumentEditText}
+            documentContentLoading={documentContentLoading}
+            documentContentError={documentContentError}
+            getChunkText={getChunkText}
+            onRefreshPreview={openDocumentDetails}
+            downloadUrl={api.documentDownloadUrl}
+            viewUrl={api.documentViewUrl}
+          />
 
           {successNotice && (
             <div className="successToast" role="status" aria-live="polite">
@@ -1163,41 +1115,22 @@ export default function App() {
             </div>
           )}
 
-          {categoryManagerOpen && (
-            <div className="overlay categoryManagerOverlay" onClick={() => !categoryBusy && setCategoryManagerOpen(false)}>
-              <div className="modal categoryManagerModal" role="dialog" aria-modal="true" aria-labelledby="categoryManagerTitle"
-                onClick={(event) => event.stopPropagation()}>
-                <div className="modalhead">
-                  <div><h2 id="categoryManagerTitle">Manage document categories</h2><p>Each document has exactly one category. Categories in use cannot be deleted.</p></div>
-                  <button type="button" onClick={() => setCategoryManagerOpen(false)} disabled={categoryBusy} aria-label="Close category manager"><X /></button>
-                </div>
-                <form onSubmit={saveCategory} className="categoryForm">
-                  <label>{editingCategoryId == null ? "New category name" : "Rename category"}
-                    <input value={categoryName} onChange={(event) => setCategoryName(event.target.value)} maxLength={100} required placeholder="e.g. Research" />
-                  </label>
-                  <label>Description (optional)
-                    <input value={categoryDescription} onChange={(event) => setCategoryDescription(event.target.value)} maxLength={500} placeholder="Brief description" />
-                  </label>
-                  <div className="modalfoot">
-                    {editingCategoryId != null && <button className="secondary" type="button" onClick={() => { setEditingCategoryId(null); setCategoryName(""); setCategoryDescription(""); }}>Cancel edit</button>}
-                    <button className="primary" type="submit" disabled={categoryBusy || !categoryName.trim()}>{categoryBusy ? "Saving…" : editingCategoryId == null ? "Add category" : "Save changes"}</button>
-                  </div>
-                </form>
-                {categoryError && <p className="categoryManagerError" role="alert">{categoryError}</p>}
-                <div className="categoryManagerList">
-                  {categories.map((category) => (
-                    <div className="categoryManagerItem" key={category.id}>
-                      <div><b>{category.name}</b><small>{category.description || "No description"} · {category.document_count ?? 0} document(s)</small></div>
-                      <div>
-                        <button type="button" className="iconButton" title={`Edit ${category.name}`} onClick={() => beginEditCategory(category)}><Pencil size={15} /></button>
-                        <button type="button" className="iconButton" title={`Delete ${category.name}`} disabled={categoryBusy || Number(category.document_count) > 0} onClick={() => removeCategory(category)}><Trash2 size={15} /></button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
+          <CategoryManagerModal
+            open={categoryManagerOpen}
+            onClose={() => setCategoryManagerOpen(false)}
+            categoryBusy={categoryBusy}
+            editingCategoryId={editingCategoryId}
+            categoryName={categoryName}
+            onCategoryNameChange={setCategoryName}
+            categoryDescription={categoryDescription}
+            onCategoryDescriptionChange={setCategoryDescription}
+            onCancelEdit={() => { setEditingCategoryId(null); setCategoryName(""); setCategoryDescription(""); }}
+            onSave={saveCategory}
+            categoryError={categoryError}
+            categories={categories}
+            onBeginEdit={beginEditCategory}
+            onRemove={removeCategory}
+          />
 
           {settings && (
             <div className="overlay" onClick={() => setSettings(false)}>
@@ -1259,165 +1192,47 @@ export default function App() {
         ) : tab === "favorites" ? (
           <FavoritesPage selectTab={selectTab} />
         ) : tab === "upload" ? (
-          <section className="docpage">
-            <div className="heading">
-              <div>
-                <h1>Upload documents</h1>
-                <p>Add files to index them in your local knowledge base.</p>
-              </div>
-            </div>
-            <div className="uploadSection">
-              <label className="uploadCategorySelect">
-                <span>Category for new uploads</span>
-                <select value={selectedUploadCategory} onChange={(event) => setSelectedUploadCategory(event.target.value)} disabled={uploading}>
-                  {categories.map((category) => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
-                </select>
-                <small>New documents are assigned to this category after indexing. Existing categories are preserved when documents are re-indexed.</small>
-              </label>
-              <div className={`drop ${dragActive ? "dragActive" : ""} ${uploading ? "dropDisabled" : ""}`}
-                role="button" tabIndex={uploading ? -1 : 0} aria-label="Choose files or drop documents to upload"
-                onClick={chooseFile}
-                onKeyDown={(event) => { if ((event.key === "Enter" || event.key === " ") && !uploading) { event.preventDefault(); chooseFile(); } }}
-                onDragEnter={(event) => { event.preventDefault(); if (!uploading) { dropDepth.current += 1; setDragActive(true); } }}
-                onDragOver={(event) => { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"; }}
-                onDragLeave={(event) => { event.preventDefault(); dropDepth.current = Math.max(0, dropDepth.current - 1); if (!dropDepth.current) setDragActive(false); }}
-                onDrop={(event) => { event.preventDefault(); dropDepth.current = 0; setDragActive(false); uploadFiles(event.dataTransfer.files); }}>
-                <span className="dropIcon"><FileUp size={22} /></span>
-                <div><b>Drop documents here</b><p>or <span className="browseText">browse files</span> from your computer</p></div>
-                <small>PDF, DOCX, TXT and Markdown · Multiple files supported</small>
-              </div>
-              {uploadItems.length > 0 && <div className="uploadQueue" aria-live="polite">
-                <div className="queueHeader">
-                  <div>
-                    <b>Upload activity</b>
-                    <small>
-                      {uploading
-                        ? `${uploadItems.filter((item) => item.status === "success").length} indexed · ${uploadItems.filter((item) => item.status === "error").length} failed · ${uploadItems.filter((item) => ["queued", "uploading", "indexing"].includes(item.status)).length} remaining`
-                        : `${uploadItems.filter((item) => item.status === "success").length} indexed · ${uploadItems.filter((item) => item.status === "error").length} failed · ${uploadItems.length} total`}
-                    </small>
-                  </div>
-                  {!uploading && <button className="textButton" onClick={() => setUploadItems([])}>Clear activity</button>}
-                </div>
-                {uploadItems.map((item) => <div className={`uploadItem uploadItem-${item.status}`} key={item.id}>
-                  <span className="fileIcon"><File size={17} /></span>
-                  <div className="uploadInfo">
-                    {item.status === "success" ? (
-                      <button
-                        type="button"
-                        title={`View details for ${item.name}`}
-                        onClick={() => openDocumentDetails(item.name)}
-                        style={{
-                          display: "inline",
-                          padding: 0,
-                          border: 0,
-                          background: "transparent",
-                          color: "var(--primary, #2563eb)",
-                          font: "inherit",
-                          fontWeight: 600,
-                          textAlign: "left",
-                          textDecoration: "underline",
-                          textUnderlineOffset: 3,
-                          cursor: "pointer",
-                        }}
-                      >
-                        {item.name}
-                      </button>
-                    ) : (
-                      <b title={item.name}>{item.name}</b>
-                    )}
-                    <small>{item.size ? `${(item.size / 1024).toFixed(0)} KB · ` : ""}{item.message}</small>
-                    {(item.status === "uploading" || item.status === "indexing") && (
-                      <div className="uploadProgressTrack" role="progressbar" aria-label={`Upload progress for ${item.name}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={item.progress || 0}>
-                        <span className={item.status === "indexing" ? "uploadProgressBar indexing" : "uploadProgressBar"} style={{ width: `${item.progress || 0}%` }} />
-                      </div>
-                    )}
-                  </div>
-                  {item.status === "uploading" || item.status === "indexing" || item.status === "queued"
-                    ? <LoaderCircle className="spin statusIcon" size={17} />
-                    : item.status === "success"
-                      ? <CheckCircle2 className="statusIcon successIcon" size={18} />
-                      : <AlertCircle className="statusIcon errorIcon" size={18} />}
-                </div>)}
-              </div>}
-            </div>
-          </section>
+          <UploadDocumentsPage
+            categories={categories}
+            selectedUploadCategory={selectedUploadCategory}
+            onCategoryChange={setSelectedUploadCategory}
+            uploading={uploading}
+            dragActive={dragActive}
+            onChooseFile={chooseFile}
+            onDragEnter={(event) => { event.preventDefault(); if (!uploading) { dropDepth.current += 1; setDragActive(true); } }}
+            onDragOver={(event) => { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"; }}
+            onDragLeave={(event) => { event.preventDefault(); dropDepth.current = Math.max(0, dropDepth.current - 1); if (!dropDepth.current) setDragActive(false); }}
+            onDrop={(event) => { event.preventDefault(); dropDepth.current = 0; setDragActive(false); uploadFiles(event.dataTransfer.files); }}
+            uploadItems={uploadItems}
+            onClearActivity={() => setUploadItems([])}
+            onOpenDocument={openDocumentDetails}
+          />
         ) : tab === "docs" ? (
-          <section className="docpage searchWorkspace">
-            <div className="workspaceHeader">
-              <div><h1>Search &amp; Documents</h1><p>Find documents by filename or indexed content, then open or manage them.</p></div>
-            </div>
-            <label className="unifiedSearch" htmlFor="unifiedDocumentSearch">
-              <Search size={18} />
-              <input id="unifiedDocumentSearch" type="search" value={documentSearch}
-              onChange={(event) => updateDocumentSearch(event.target.value)}
-                placeholder="Search filenames and document content…" aria-label="Search filenames and document content" />
-              {contentSearchBusy && <LoaderCircle className="spin" size={16} aria-label="Searching document content" />}
-              {documentSearch && <button type="button" onClick={() => updateDocumentSearch("")} aria-label="Clear search" title="Clear search"><X size={16} /></button>}
-            </label>
-            {contentSearchError && <small role="alert" className="errorText workspaceError">{contentSearchError}</small>}
-            <div className="quickFilters" aria-label="Filter by category">
-              <button type="button" className={documentCategory === "all" ? "quickFilter active" : "quickFilter"} onClick={() => updateDocumentCategory("all")}>All categories</button>
-              {categories.map((category) => <button type="button" key={category.id}
-                className={String(documentCategory) === String(category.id) ? "quickFilter active" : "quickFilter"}
-                onClick={() => updateDocumentCategory(String(category.id))}>{category.name}</button>)}
-            </div>
-            <details className="advancedFilters">
-              <summary>Advanced filters and sorting</summary>
-              <div className="advancedFilterControls">
-                <label className="documentFilterSelect"><span>File type</span>
-                  <select value={documentType} onChange={(event) => updateDocumentType(event.target.value)} aria-label="Filter documents by file type">
-                    <option value="all">All types</option><option value="pdf">PDF</option><option value="docx">DOCX</option><option value="txt">TXT</option><option value="md">Markdown</option>
-                  </select>
-                </label>
-                <label className="documentFilterSelect"><span>Sort by</span>
-                  <select value={documentSort} onChange={(event) => setDocumentSort(event.target.value)} aria-label="Sort documents">
-                    <option value="relevance">Relevance</option><option value="name">Filename A–Z</option><option value="updated">Recently updated</option><option value="created">Recently added</option>
-                  </select>
-                </label>
-                {(documentType !== "all" || documentSort !== "relevance") && <button className="clearDocumentFilters" type="button" onClick={() => { setDocumentType("all"); setDocumentSort("relevance"); }}>Reset advanced filters</button>}
-              </div>
-            </details>
-            <div className="documentListHeader workspaceListHeader">
-              <div><h2>Documents</h2><small>{visibleDocs.length} of {docs.length} indexed {docs.length === 1 ? "document" : "documents"}</small></div>
-              <button className="iconButton" onClick={refresh} title="Refresh documents" aria-label="Refresh documents"><RefreshCw size={16} /></button>
-            </div>
-            {docs.length === 0 ? (
-              <div className="emptyState"><FileText size={24} /><b>No documents yet</b><p>Upload a PDF, Word, text or Markdown file to build your knowledge base.</p></div>
-            ) : visibleDocs.length === 0 && contentSearchBusy ? (
-              <div className="searchStatus"><LoaderCircle className="spin" size={16} /> Searching filenames and document content…</div>
-            ) : visibleDocs.length === 0 ? (
-              <div className="emptyState"><Search size={24} /><b>No matching documents</b><p>Try a different search or filter.</p></div>
-            ) : (
-              <div className="compactDocumentList">{visibleDocs.map((doc) => {
-                const name = doc.source || doc.name || "Untitled document";
-                const match = contentResultsBySource.get(name);
-                const filenameMatched = Boolean(normalizedSearchTerm && name.toLocaleLowerCase().includes(normalizedSearchTerm));
-                const extension = name.includes(".") ? name.split(".").pop().toUpperCase() : "FILE";
-                return <article className="compactDocumentRow" key={name}>
-                  <button className="compactDocumentOpen" type="button" onClick={() => openDocumentDetails(name)} title={`View details for ${name}`}>
-                    <span className="compactFileIcon"><FileText size={17} /></span>
-                    <span className="compactDocumentInfo"><b title={name}>{name}</b><small>{extension} <span>·</span> {doc.category_name || "General"}</small></span>
-                  </button>
-                  {searchTerm && <span className="matchBadges">
-                    {filenameMatched && match ? <span className="matchBadge both">Filename + content</span> : filenameMatched ? <span className="matchBadge">Filename</span> : match ? <span className="matchBadge content">Content</span> : null}
-                  </span>}
-                  <details className="docActionMenu">
-                    <summary aria-label={`Actions for ${name}`} title="Document actions"><MoreVertical size={17} /></summary>
-                    <div className="docActionMenuItems">
-                      <button type="button" onClick={() => renameDocument(name)}><Pencil size={14} /> Rename</button>
-                      {name.toLowerCase().endsWith(".txt") && <button type="button" onClick={() => startEditingDocumentText(name)} disabled={documentEditLoading || documentEditSaving}><Pencil size={14} /> Edit text</button>}
-                      <button type="button" onClick={() => openDocumentDetails(name)}><BookOpen size={14} /> Details</button>
-                      { /\.(pdf|docx|txt|md)$/i.test(name) && <a href={api.documentDownloadUrl(name)} download={name}><Download size={14} /> Download</a> }
-                      <button type="button" className="menuDelete" onClick={() => requestDocumentDelete(name)} disabled={Boolean(deletingSource)}><Trash2 size={14} /> {deletingSource === name ? "Deleting…" : "Delete"}</button>
-                    </div>
-                  </details>
-                  {match && <div className="contentMatchDetails"><small>{match.occurrence_count} occurrence(s) in {match.matching_chunks} matching chunk(s){match.pages?.length ? ` · Pages ${match.pages.join(", ")}` : ""}</small>
-                    {(match.snippets || []).slice(0, 3).map((snippet, index) => <p key={`${name}-snippet-${index}`}>{snippet.page != null ? <b>Page {snippet.page}: </b> : null}{snippet.text}</p>)}
-                  </div>}
-                </article>;
-              })}</div>
-            )}
-          </section>
+          <SearchDocumentsPage
+            documentSearch={documentSearch}
+            onSearchChange={updateDocumentSearch}
+            contentSearchBusy={contentSearchBusy}
+            contentSearchError={contentSearchError}
+            documentCategory={documentCategory}
+            onCategoryChange={updateDocumentCategory}
+            categories={categories}
+            documentType={documentType}
+            onTypeChange={updateDocumentType}
+            documentSort={documentSort}
+            onSortChange={setDocumentSort}
+            docs={docs}
+            visibleDocs={visibleDocs}
+            contentResultsBySource={contentResultsBySource}
+            normalizedSearchTerm={normalizedSearchTerm}
+            onRefresh={refresh}
+            onOpenDocument={openDocumentDetails}
+            onRename={renameDocument}
+            onEditText={startEditingDocumentText}
+            onDelete={requestDocumentDelete}
+            editDisabled={documentEditLoading || documentEditSaving}
+            deletingSource={deletingSource}
+            downloadUrl={api.documentDownloadUrl}
+          />
         ) : (
           <section className="chat">
             <div className="chatToolbar">
@@ -1428,219 +1243,28 @@ export default function App() {
               </div>
             </div>
             <div className="scroll" ref={scrollRef}>
-              {!messages.length ? (
-                <div className="welcome chatWelcome">
-                  <div className="welicon"><Sparkles /></div>
-                  <span className="chatEyebrow">GENERAL AI CHAT</span>
-                  <h1>Ask your documents.</h1>
-                  <p>Choose a starting point. Responses use your selected document scope and cite available evidence.</p>
-                  <div className="chatTaskGrid">
-                    <button type="button" className={selectedChatTask === "summarize" ? "chatTaskCard selected" : "chatTaskCard"} aria-pressed={selectedChatTask === "summarize"} onClick={() => selectChatTask("summarize")}>
-                      <span className="chatTaskIcon"><BookOpen size={18} /></span>
-                      <span><b>Summarize &amp; Extract Key Points</b><small>Get an evidence-based summary, findings, figures, risks, and recommendations.</small></span>
-                    </button>
-                    <button type="button" className={selectedChatTask === "find" ? "chatTaskCard selected" : "chatTaskCard"} aria-pressed={selectedChatTask === "find"} onClick={() => selectChatTask("find")}>
-                      <span className="chatTaskIcon"><Search size={18} /></span>
-                      <span><b>Find Specific Information</b><small>Locate facts, dates, figures, technical details, and cited passages.</small></span>
-                    </button>
-                    <button type="button" className={selectedChatTask === "analyze" ? "chatTaskCard selected" : "chatTaskCard"} aria-pressed={selectedChatTask === "analyze"} onClick={() => selectChatTask("analyze")}>
-                      <span className="chatTaskIcon"><Sparkles size={18} /></span>
-                      <span><b>Analyze &amp; Explain</b><small>Explain concepts, compare information, and analyze implications with evidence.</small></span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="messages">
-                  {messages.map((message, index) => (
-                    <div className={`msg ${message.role}`} key={message.id || index}>
-                      <div className="avatar">{message.role === "assistant" ? <Sparkles size={16} /> : "U"}</div>
-                      <div className="msgbody">
-                        <label>{message.role === "assistant" ? "Local RAG" : "You"}</label>
-                        <div className="msgtext">{renderMessageMarkdown(message.content)}</div>
-                        {message.sources?.length > 0 && (
-                          <div className="sourcebox">
-                            <div className="sourceboxHeader">
-                              <BookOpen size={14} />
-                              <strong>Sources</strong>
-                              <span className="sourceCount">
-                                {groupMessageSources(message.sources).length} {groupMessageSources(message.sources).length === 1 ? "document" : "documents"}
-                              </span>
-                            </div>
-                            <div className="sourceList">
-                              {groupMessageSources(message.sources).map((source) => (
-                                <div className="sourceItem" key={source.name}>
-                                  <span className="sourceName">
-                                    {/\.pdf$/i.test(source.name) ? (
-                                      <a
-                                        href={api.documentViewUrl(source.name, source.pages[0] || 1)}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        title={`Open ${source.name}`}
-                                      >
-                                        <FileText size={13} /> {source.name}
-                                      </a>
-                                    ) : (
-                                      <a
-                                        href={api.documentDownloadUrl(source.name)}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        title={`Open or download ${source.name}`}
-                                      >
-                                        <FileText size={13} /> {source.name}
-                                      </a>
-                                    )}
-                                  </span>
-                                  <span className="sourcePages">
-                                    {source.pages.length > 0 && /\.(pdf|docx)$/i.test(source.name) ? (
-                                      <>
-                                        <span className="sourcePageLabel">Pages </span>
-                                        {source.pages.map((page, pageIndex) => (
-                                          <React.Fragment key={`${source.name}-page-${page}`}>
-                                            {pageIndex > 0 && ", "}
-                                            <a
-                                              className="sourcePageLink"
-                                              href={api.documentViewUrl(source.name, page)}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              title={`Open ${source.name}, page ${page}`}
-                                            >{page}</a>
-                                          </React.Fragment>
-                                        ))}
-                                      </>
-                                    ) : source.pages.length > 0 ? (
-                                      `Pages ${source.pages.join(", ")}`
-                                    ) : source.chunks.length > 0 ? (
-                                      `Chunks ${source.chunks.join(", ")}`
-                                    ) : "Referenced source"}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                  {busy && (
-                    <div className="msg assistant">
-                      <div className="avatar"><Sparkles size={16} /></div>
-                      <div className="msgbody">
-                        <label>Local RAG</label>
-                        <p className="loading"><LoaderCircle className="spin" size={16} /> Searching and generating…</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+              {!messages.length ? <ChatWelcome selectedChatTask={selectedChatTask} onSelectTask={selectChatTask} /> : <ChatMessageList messages={messages} busy={busy} renderMessageMarkdown={renderMessageMarkdown} groupMessageSources={groupMessageSources} documentViewUrl={api.documentViewUrl} documentDownloadUrl={api.documentDownloadUrl} />}
             </div>
-            <div className="composerWrap">
-              {(selectedChatTask || messages.length > 0) && <div className="activeTaskRow">
-                <label htmlFor="activeChatTask">{selectedChatTask ? "Active task" : "Task"}</label>
-                <select id="activeChatTask" value={selectedChatTask} onChange={(event) => selectChatTask(event.target.value)} disabled={busy}>
-                  <option value="">General question</option>
-                  {Object.entries(CHAT_TASKS).map(([key, task]) => <option key={key} value={key}>{task.label}</option>)}
-                </select>
-                {selectedChatTask && <button type="button" className="clearActiveTask" onClick={() => selectChatTask("")} disabled={busy}>Clear task</button>}
-              </div>}
-              {recentlyUploadedSources.length > 0 && (
-                <div style={{
-                  maxWidth: 900, margin: "0 auto 12px", padding: "12px 14px",
-                  border: "1px solid var(--border, #d9dee7)", borderRadius: 12,
-                  background: "var(--panel, #fff)",
-                }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                    <Sparkles size={16} />
-                    <strong style={{ fontSize: 14 }}>Suggested actions</strong>
-                    <span style={{ color: "var(--muted, #687386)", fontSize: 12 }}>
-                      for your newly uploaded document
-                    </span>
-                    <button type="button" onClick={() => setRecentlyUploadedSources([])}
-                      aria-label="Dismiss suggested actions"
-                      style={{ marginLeft: "auto", border: 0, background: "transparent", cursor: "pointer" }}>
-                      <X size={15} />
-                    </button>
-                  </div>
-                  {recentlyUploadedSources.map((source) => (
-                    <div key={source} style={{ marginTop: 8 }}>
-                      <button
-                        type="button"
-                        onClick={() => openDocumentDetails(source)}
-                        title={`View details for ${source}`}
-                        style={{
-                          display: "inline",
-                          padding: 0,
-                          border: 0,
-                          background: "transparent",
-                          color: "var(--primary, #2563eb)",
-                          font: "inherit",
-                          fontSize: 13,
-                          fontWeight: 600,
-                          textAlign: "left",
-                          textDecoration: "underline",
-                          textUnderlineOffset: 3,
-                          cursor: "pointer",
-                          marginBottom: 6,
-                        }}
-                      >
-                        {source}
-                      </button>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-                        {[
-                          ["Summarize this document", `Summarize the key points in ${source}.`],
-                          ["Extract key points & actions", `Extract the key points, decisions, and action items from ${source}.`],
-                          ["Ask questions about it", `What are the main topics covered in ${source}?`],
-                          ["Find specific information", `Find the important information and evidence in ${source}.`],
-                        ].map(([label, prompt]) => (
-                          <button key={label} type="button"
-                            onClick={() => useDocumentSuggestion(source, prompt)}
-                            style={{
-                              border: "1px solid var(--border, #d9dee7)", borderRadius: 8,
-                              padding: "7px 10px", background: "var(--surface, #f8fafc)",
-                              cursor: "pointer", fontSize: 12,
-                            }}>
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <details className="scopeControl">
-                <summary title={`Current scope: ${selectedSource || "All Documents"}`}>
-                  <BookOpen size={15} />
-                  <span><small>Search scope</small><b>{selectedSource || "All Documents"}</b></span>
-                </summary>
-                <div className="scopePopover">
-                  <label htmlFor="documentScope">Search within</label>
-                  <select id="documentScope" value={selectedSource}
-                    onChange={(event) => setSelectedSource(event.target.value)} disabled={busy || historyLoading}>
-                    <option value="">All Documents</option>
-                    {docs.map((doc, index) => {
-                      const name = doc.source || doc.name;
-                      return name ? <option key={`${name}-${index}`} value={name}>{name}</option> : null;
-                    })}
-                  </select>
-                  <small>{selectedSource ? "Answers are restricted to this document." : "Search across your entire knowledge base."}</small>
-                </div>
-              </details>
-              <div className="composer">
-                <textarea ref={composerRef} rows="1" placeholder="Ask a question about your documents…"
-                  value={text} onChange={(event) => setText(event.target.value)} disabled={busy || historyLoading}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault(); ask();
-                    }
-                  }} />
-                <button className={`send ${selectedChatTask === "summarize" && !text.trim() ? "sendSummary" : ""}`} disabled={(!text.trim() && selectedChatTask !== "summarize") || busy || historyLoading} onClick={ask} title={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"} aria-label={selectedChatTask === "summarize" && !text.trim() ? "Summarize selected documents" : "Send question"}>
-                  {selectedChatTask === "summarize" && !text.trim() ? <>Summarize <Send size={15} /></> : <Send size={17} />}
-                </button>
-              </div>
-              <div className="hint">
-                Grounded answers from your local documents
-                <button onClick={() => setSettings(true)}>Retrieval settings</button>
-              </div>
-            </div>
+            <ChatComposer
+              selectedChatTask={selectedChatTask}
+              taskOptions={CHAT_TASKS}
+              onSelectTask={selectChatTask}
+              messages={messages}
+              busy={busy}
+              recentlyUploadedSources={recentlyUploadedSources}
+              onDismissSuggestions={() => setRecentlyUploadedSources([])}
+              onOpenDocument={openDocumentDetails}
+              onUseDocumentSuggestion={useDocumentSuggestion}
+              docs={docs}
+              selectedSource={selectedSource}
+              onSelectSource={setSelectedSource}
+              historyLoading={historyLoading}
+              composerRef={composerRef}
+              text={text}
+              onTextChange={setText}
+              onAsk={ask}
+              onOpenSettings={() => setSettings(true)}
+            />
           </section>
         )}
       </AppShell>
