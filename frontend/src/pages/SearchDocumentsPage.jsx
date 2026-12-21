@@ -3,7 +3,7 @@ import DocumentList from "../components/documents/DocumentList";
 
 export default function SearchDocumentsPage({ documentSearch, onSearchChange, contentSearchBusy, contentSearchError, documentCategory, onCategoryChange, categories, documentType, onTypeChange, documentSort, onSortChange, docs, visibleDocs, contentResultsBySource, normalizedSearchTerm, onRefresh, onOpenDocument, onRename, onEditText, onDelete, editDisabled, deletingSource, downloadUrl, searchHistory = [], searchHistoryLoading, searchHistoryError, onRefreshSearchHistory, onRestoreSearchHistory, onViewAllSearchHistory }) {
   return <section className="docpage searchWorkspace">
-    <div className="workspaceHeader"><div><h1>Search &amp; Documents</h1><p>Find documents by filename or indexed content, then open or manage them.</p></div></div>
+    <div className="workspaceHeader"><div><h1>Search &amp; Documents</h1><p>Find documents by filename or indexed content, then open or manage them.</p></div><span className="documentCountBadge">{docs.length} indexed {docs.length === 1 ? "document" : "documents"}</span></div>
     <label className="unifiedSearch" htmlFor="unifiedDocumentSearch">
       <Search size={18} />
       <input id="unifiedDocumentSearch" type="search" value={documentSearch} onChange={(event) => onSearchChange(event.target.value)} placeholder="Search filenames and document content" aria-label="Search filenames and document content" />
