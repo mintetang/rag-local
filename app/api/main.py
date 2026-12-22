@@ -2,6 +2,8 @@
 from fastapi.middleware.cors import CORSMiddleware
 import json
 import logging
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
@@ -36,6 +38,39 @@ def root():
 
 
 _profile_logger = logging.getLogger("uvicorn.error")
+
+
+class _RagProfileFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.getMessage().startswith("RAG_PROFILE ")
+
+
+def _configure_profile_file_handler(log_path: Path | None = None) -> None:
+    log_path = log_path or (
+        Path(__file__).resolve().parents[2] / "logs" / "rag_performance.jsonl"
+    )
+    log_path = Path(log_path).resolve()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Uvicorn reload can re-import this module in a worker. Reuse the handler
+    # already attached to the shared logger instead of adding a second writer.
+    for handler in _profile_logger.handlers:
+        if getattr(handler, "_rag_profile_log_path", None) == str(log_path):
+            return
+
+    handler = RotatingFileHandler(
+        log_path,
+        maxBytes=10 * 1024 * 1024,
+        backupCount=10,
+        encoding="utf-8",
+    )
+    handler._rag_profile_log_path = str(log_path)
+    handler.addFilter(_RagProfileFilter())
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    _profile_logger.addHandler(handler)
+
+
+_configure_profile_file_handler()
 
 
 @app.middleware("http")

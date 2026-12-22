@@ -153,6 +153,7 @@ Follow the existing system grounding rules. Do not include inline citations; the
                 json={
                     "model": self.model,
                     "stream": False,
+                    "think": False,
                     "messages": [
                         {"role": "system", "content": SYSTEM_PROMPT},
                         {"role": "user", "content": user_prompt},
@@ -949,7 +950,7 @@ Follow the system grounding rules. Do not include inline citations, source filen
         with profile_stage("ollama.generation_http"):
             response = requests.post(
                 f"{self.base_url}/api/chat",
-                json={"model": self.model, "stream": False,
+                json={"model": self.model, "stream": False, "think": False,
                        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_prompt}],
                        "options": {"temperature": settings.temperature}},
                 timeout=settings.ollama_timeout

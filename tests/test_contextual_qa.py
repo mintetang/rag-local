@@ -11,6 +11,7 @@ if "psycopg" not in sys.modules:
     sys.modules["app.db"] = db_stub
 
 from app.rag.qa import RAGQA
+from app.config import settings
 from app.api.conversation_context import build_follow_up_context
 
 
@@ -135,6 +136,11 @@ class ContextualQATests(unittest.TestCase):
         self.assertIn("1. First point.", prompt)
         self.assertIn(question, prompt)
         self.assertIn("Traditional Chinese", prompt)
+        payload = self.post.call_args.kwargs["json"]
+        self.assertIs(payload["think"], False)
+        self.assertNotIn("think", payload["options"])
+        self.assertIs(payload["stream"], False)
+        self.assertEqual(payload["options"]["temperature"], settings.temperature)
 
     def test_ctx02_shortens_previous_answer_without_retrieval(self):
         question = "可以再簡短一點嗎？"
@@ -190,6 +196,14 @@ class ContextualQATests(unittest.TestCase):
         self.qa._retrieve.assert_called_once()
         prompt = self.post.call_args.kwargs["json"]["messages"][1]["content"]
         self.assertNotIn("Initial topic question.", prompt)
+        payload = self.post.call_args.kwargs["json"]
+        self.assertIs(payload["think"], False)
+        self.assertNotIn("think", payload["options"])
+        self.assertIs(payload["stream"], False)
+        self.assertEqual(payload["options"]["temperature"], settings.temperature)
+        self.assertIn("Retrieved supporting evidence.", prompt)
+        self.assertEqual(result["answer"], "Generated answer.")
+        self.assertEqual(result["sources"][0]["source"], "new-evidence.pdf")
 
     def test_ctx05_continuation_retrieves_with_previous_topic_separately(self):
         question = "Tell me more about its deployment implications."

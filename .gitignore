@@ -1,3 +1,4 @@
 /.env
 /.venv
 /data
+/logs/rag_performance.jsonl*
