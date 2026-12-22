@@ -234,6 +234,32 @@ Follow the existing system grounding rules. Do not include inline citations; the
 
 
     @staticmethod
+    def _hybrid_rank(chunks: list[dict]) -> list[dict]:
+        """Rank hybrid candidates by cosine similarity with a bounded lexical boost.
+
+        Up to two literal token matches can add at most 0.04 to cosine
+        similarity. Remaining ties prefer cosine similarity, then stable source,
+        page, chunk, and ID metadata ordering.
+        """
+        lexical_cap = 2
+        max_lexical_boost = 0.04
+
+        def rank_key(item: dict) -> tuple:
+            lexical_score = max(0, int(item.get("lexical_score", 0)))
+            boost = max_lexical_boost * min(lexical_score, lexical_cap) / lexical_cap
+            return (
+                float(item.get("similarity", 0.0)) + boost,
+                float(item.get("similarity", 0.0)),
+                item.get("source") or "",
+                int(item.get("page") or 0),
+                int(item.get("chunk_index") or 0),
+                str(item.get("chunk_id") or ""),
+            )
+
+        return sorted(chunks, key=rank_key, reverse=True)
+
+
+    @staticmethod
     def _relevance_filter(chunks: list[dict], min_similarity: float, relative_margin: float = 0.18) -> list[dict]:
         if not chunks:
             return []
@@ -500,8 +526,7 @@ Follow the existing system grounding rules. Do not include inline citations; the
                                                        top_k=max(per_source_k * 4, 16),
                                                        source=target, min_similarity=min_similarity)
             merged = self._deduplicate(semantic + lexical)
-            merged.sort(key=lambda x: (int(x.get("lexical_score", 0)),
-                                       float(x.get("similarity", 0.0))), reverse=True)
+            merged = self._hybrid_rank(merged)
             results.extend(merged[:per_source_k])
         with profile_stage("qa.evidence_selection"):
             results = self._deduplicate(results)

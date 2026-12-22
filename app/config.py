@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     ollama_base_url: str = "http://localhost:11434"
     embedding_model: str = "embeddinggemma-2:740m"
-    llm_model: str = "qwen3:4b-instruct"
+    llm_model: str = "qwen3.5:4b"
 
     chunk_size: int = 1000
     chunk_overlap: int = 200
