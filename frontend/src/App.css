@@ -360,6 +360,9 @@
 .chatToolbar button { min-height: 31px; padding: 6px 9px; font-size: 10px; }
 .chatHistoryShortcut { display: none; }
 .chat .scroll { padding-top: 22px; }
+.chatLanguageTip { display: flex; flex-wrap: wrap; gap: 2px 8px; width: min(860px, 100%); margin: 0 auto 8px; color: #778292; font-size: 10px; line-height: 1.5; }
+.chatLanguageTip strong { color: #596579; font-weight: 650; }
+.chatLanguageTip span { min-width: 0; }
 .chatWelcome { width: min(980px, 100%); padding: 18px 0 30px; }
 .chatEyebrow { margin: -8px 0 8px; color: #778292; font-size: 9px; font-weight: 700; letter-spacing: .13em; }
 .chatWelcome > p { max-width: 610px; margin-bottom: 15px; }

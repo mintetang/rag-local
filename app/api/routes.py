@@ -11,6 +11,7 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from app.config import settings
 from app.db import connect, ensure_schema
 from app.api.dependencies import get_rag_qa, get_vector_store, get_embeddings
+from app.api.conversation_context import build_follow_up_context, load_bounded_history
 from app.api.schemas import (AskRequest, RetrieveRequest, UnifiedRetrieveRequest, ConversationCreate, ConversationRename, CategoryCreate, CategoryUpdate, DocumentCategoryUpdate, FavoriteCreate, DocumentSearchHistoryCreate)
 from app.file_storage import (
     store_document_file,
@@ -1193,16 +1194,25 @@ def ask(request: AskRequest, rag_qa=Depends(get_rag_qa), vector_store=Depends(ge
                     existing = cur.fetchone()
                     if not existing:
                         raise HTTPException(status_code=404, detail="Conversation not found")
+                    bounded_history = load_bounded_history(
+                        cur,
+                        schema,
+                        conversation_id,
+                        settings.conversation_history_max_messages,
+                        settings.conversation_history_max_chars,
+                    )
                     if existing[0] == "New chat":
                         title = question[:60] + ("..." if len(question) > 60 else "")
                         cur.execute(f'UPDATE "{schema}".conversations SET title=%s WHERE id=%s', (title or "New chat", conversation_id))
                 else:
+                    bounded_history = []
                     title = question[:60] + ("..." if len(question) > 60 else "")
                     cur.execute(f'INSERT INTO "{schema}".conversations(title) VALUES (%s) RETURNING id', (title or "New chat",))
                     conversation_id = cur.fetchone()[0]
                 cur.execute(f'INSERT INTO "{schema}".messages(conversation_id, role, content) VALUES (%s, %s, %s)', (conversation_id, "user", question))
                 cur.execute(f'UPDATE "{schema}".conversations SET updated_at=NOW() WHERE id=%s', (conversation_id,))
             conn.commit()
+    set_profile_value("conversation_context_message_count", len(bounded_history))
     set_profile_value("question_characters", len(question))
     try:
         with profile_stage("route.query_document_listing"):
@@ -1212,13 +1222,27 @@ def ask(request: AskRequest, rag_qa=Depends(get_rag_qa), vector_store=Depends(ge
         set_profile_value("classified_intent", intent)
         if intent in {
             "list_documents", "count_documents", "count_chunks",
-            "count_chunks_for_document", "document_stats", "document_exists",
+            "count_matching_documents", "count_chunks_for_document",
+            "document_stats", "document_exists",
         }:
             with profile_stage("route.metadata_answer"):
-                result = metadata_answer(question, intent, vector_store)
+                result = metadata_answer(
+                    question, intent, vector_store, source=request.source
+                )
         else:
+            follow_up_context = build_follow_up_context(
+                intent, question, bounded_history
+            )
+            if follow_up_context:
+                set_profile_value("follow_up_category", follow_up_context["category"])
             with profile_stage("route.rag_qa_call"):
-                result = rag_qa.ask(question=question, top_k=request.top_k, source=request.source, min_similarity=request.min_similarity)
+                result = rag_qa.ask(
+                    question=question,
+                    top_k=request.top_k,
+                    source=request.source,
+                    min_similarity=request.min_similarity,
+                    conversation_context=follow_up_context,
+                )
             result["route"] = "exact_search" if intent == "exact_search" else "knowledge"
     except Exception as exc:
         answer = f"RAG query failed: {exc}"

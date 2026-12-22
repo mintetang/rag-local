@@ -46,10 +46,17 @@ def _extract_filename(question: str) -> str | None:
 _EXACT_SEARCH_CUES = (
     r"\b(find|search|look\s+for|locate)\b.*\b(occurrences?|instances?|word|phrase|term|matches?)\b",
     r"\b(which|what)\s+(documents?|files?)\s+(mention|contain|include|consist)\b",
+    r"\b(find|search|look\s+for|locate)\b.*\b(documents?|files?)\b.*\b(mention(?:ing)?|contain(?:ing)?|include)\b",
+    r"\bare\s+there\s+(?:any\s+)?(?:documents?|files?)\s+(?:mention(?:ing)?|contain(?:ing)?|include)\b",
     r"\b(any|all|every)\s+words?\b.*\b(documents?|files?|knowledge\s*base|knowledgebase)\b",
     r"\b(mention|contain|include)\b.*\b(in|across)\s+(all|any|the)\s+(documents?|files?)\b",
     r"\bhow many\b.*\b(documents?|files?|pdfs?)\b.*\b(contain|mention|include)\b",
     r"\b(search|find)\b.+\b(in|across)\s+(all|any|the)\s+(documents?|files?)\b",
+)
+
+_MATCHING_DOCUMENT_COUNT_CUES = (
+    r"\bhow many\b.*\b(?:documents?|files?|pdfs?)\b.*\b(?:contain(?:ing)?|mention(?:ing)?|include)\b",
+    r"\bcount\b.*\b(?:documents?|files?|pdfs?)\b.*\b(?:that\s+)?(?:contain(?:ing)?|mention(?:ing)?|include)\b",
 )
 
 
@@ -59,17 +66,47 @@ def is_exact_search_query(question: str) -> bool:
     return bool(q) and any(re.search(pattern, q, re.IGNORECASE) for pattern in _EXACT_SEARCH_CUES)
 
 
+def is_matching_document_count_query(question: str) -> bool:
+    q = (question or "").strip()
+    return bool(q) and any(re.search(pattern, q, re.IGNORECASE) for pattern in _MATCHING_DOCUMENT_COUNT_CUES)
+
+
+def _first_quoted_term(question: str) -> str | None:
+    for match in re.finditer(r'"([^"\n]*)"|\'([^\'\n]*)\'', question):
+        term = (match.group(1) or match.group(2) or "").strip()
+        if term:
+            return term
+    return None
+
+
 def extract_exact_search_term(question: str) -> str | None:
     """Extract a quoted term/phrase first, otherwise parse common unquoted forms."""
     q = (question or "").strip()
-    if not is_exact_search_query(q):
+    quoted_term = _first_quoted_term(q)
+    if is_matching_document_count_query(q):
+        if quoted_term:
+            return quoted_term
+    elif _matches("count_documents", q):
+        return None
+    elif quoted_term:
+        return quoted_term
+    elif re.search(r'"[^"\n]*"|\'[^\'\n]*\'', q):
+        return None
+    elif not is_exact_search_query(q):
         return None
 
-    quoted = re.search(r"[\"'`](.+?)[\"'`]", q)
-    if quoted:
-        return quoted.group(1).strip() or None
+    count_match = re.search(
+        r"\b(?:how many|count)\b.*?\b(?:documents?|files?|pdfs?)\b.*?\b(?:contain(?:ing)?|mention(?:ing)?|include)\b\s+(?:(?:the|this)\s+)?(?:(?:word|phrase|term)\s+)?(.+?)[?.!]*$",
+        q,
+        re.IGNORECASE,
+    )
+    if count_match:
+        term = count_match.group(1).strip().strip(" \t\r\n?.!,;:")
+        return term or None
 
     patterns = (
+        r"\b(?:find|search|look\s+for|locate)\b.*?\b(?:documents?|files?)\s+(?:mention(?:ing)?|contain(?:ing)?|include)\s+(.+?)[?.!]*$",
+        r"\bare\s+there\s+(?:any\s+)?(?:documents?|files?)\s+(?:mention(?:ing)?|contain(?:ing)?|include)\s+(.+?)[?.!]*$",
         r"\b(?:find|search|look\s+for|locate)\s+(?:every|all|any)?\s*(?:occurrences?|instances?|matches?)\s+(?:of\s+)?(.+?)(?:\s+(?:in|across|throughout)\s+(?:all|any|the)?\s*(?:documents?|files?|knowledge\s*base|knowledgebase).*)?$",
         r"\b(?:find|search|look\s+for|locate)\s+(?:for\s+)?(?:the\s+)?(?:word|phrase|term)\s+(.+?)(?:\s+(?:in|across|throughout)\s+.*)?$",
         r"\b(?:which|what)\s+(?:documents?|files?)\s+(?:mention|contain|include)\s+(.+?)\s*[?.!]*$",
@@ -92,6 +129,15 @@ def classify_query(question: str, documents: list[dict] | None = None) -> str:
     q = question.strip()
     if not q:
         return "knowledge"
+
+    if is_matching_document_count_query(q):
+        return "count_matching_documents"
+
+    if _matches("count_documents", q):
+        return "count_documents"
+
+    if _first_quoted_term(q):
+        return "exact_search"
 
     if is_exact_search_query(q):
         return "exact_search"
@@ -129,7 +175,8 @@ def classify_query(question: str, documents: list[dict] | None = None) -> str:
     return "knowledge"
 
 
-def metadata_answer(question: str, intent: str, vector_store: Any) -> dict:
+def metadata_answer(question: str, intent: str, vector_store: Any,
+                    source: str | None = None) -> dict:
     """Generate a direct answer and compatible response payload for metadata intents."""
     documents = vector_store.list_documents()
     answer = ""
@@ -156,6 +203,13 @@ def metadata_answer(question: str, intent: str, vector_store: Any) -> dict:
     elif intent == "count_documents":
         count = vector_store.count_documents()
         answer = f"There are **{count} document(s)** currently indexed."
+    elif intent == "count_matching_documents":
+        term = extract_exact_search_term(question)
+        if not term:
+            raise ValueError("Could not identify the keyword or phrase to count.")
+        result = vector_store.search_exact(term=term, source=source)
+        count = len(result.get("matches_by_source", []))
+        answer = f'Found **{count}** document(s) containing the exact term "{term}".'
     elif intent == "count_chunks_for_document":
         candidate = next((d["source"] for d in documents
                         if re.search(re.escape(d["source"]), question, re.IGNORECASE)

@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     answer_min_similarity: float = 0.35  # Phase 7.1 evidence gate; tune during evaluation
     temperature: float = 0.1
     ollama_timeout: int = 600
+    conversation_history_max_messages: int = 12
+    conversation_history_max_chars: int = 12000
 
     pdf_dir: Path = PROJECT_ROOT / "data" / "pdfs"
     docx_dir: Path = PROJECT_ROOT / "data" / "docx"

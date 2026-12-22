@@ -5,7 +5,7 @@ from app.config import settings
 from app.embeddings.ollama_embeddings import OllamaEmbeddings
 from app.retrieval.vector_store import VectorStore
 from app.profiling import profile_stage, set_profile_value
-from app.rag.query_router import extract_exact_search_term, is_exact_search_query
+from app.rag.query_router import classify_query, extract_exact_search_term
 
 SYSTEM_PROMPT = """You are a strict document-grounded AI assistant for a private document knowledge base.
 GROUNDING RULES:
@@ -62,6 +62,118 @@ class RAGQA:
             r"摘要|總結|总结|整理重點|整理要點|重點摘要|要點摘要",
         )
         return any(re.search(pattern, question, re.IGNORECASE) for pattern in patterns)
+
+    @staticmethod
+    def _latest_assistant_context(conversation_context: dict | None) -> dict | None:
+        reference = (conversation_context or {}).get("reference") or {}
+        if reference.get("ambiguous") or reference.get("incomplete"):
+            return None
+        if reference.get("target_answer"):
+            return reference["target_answer"]
+        history = (conversation_context or {}).get("history", [])
+        return next(
+            (item for item in reversed(history)
+             if item.get("role") == "assistant" and str(item.get("content", "")).strip()),
+            None,
+        )
+
+    @staticmethod
+    def _second_point(answer: str) -> str | None:
+        lines = answer.splitlines()
+        numbered_start = re.compile(
+            r"^\s{0,1}(?:#{1,6}\s*)?(?:\*\*)?2\s*[.)、](?:\*\*)?\s*(?:\*\*)?(.*?)(?:\*\*)?\s*$"
+        )
+        numbered_marker = re.compile(
+            r"^\s*(?:#{1,6}\s*)?(?:\*\*)?\d+\s*[.)、](?:\*\*)?\s+"
+        )
+        bullet_marker = re.compile(r"^\s*[-*•+]\s+(.*)$")
+        top_level_bullet_marker = re.compile(r"^\s{0,1}[-*•+]\s+(.*)$")
+
+        def collect_section(start: int, first_line: str) -> str:
+            section = [first_line.strip()]
+            for line in lines[start + 1:]:
+                if numbered_marker.match(line) or bullet_marker.match(line):
+                    break
+                if line.strip():
+                    section.append(line.strip())
+            return " ".join(section).strip()
+
+        for index, line in enumerate(lines):
+            match = numbered_start.match(line)
+            if match:
+                return collect_section(index, match.group(1)) or None
+
+        bullets = [(index, match.group(1)) for index, line in enumerate(lines)
+                   if (match := top_level_bullet_marker.match(line))]
+        if len(bullets) >= 2:
+            index, content = bullets[1]
+            return collect_section(index, content) or None
+        return None
+
+    @staticmethod
+    def _contextual_retrieval_query(question: str, context: dict,
+                                    selected_point: str | None = None) -> str:
+        history = context.get("history", [])
+        reference = context.get("reference") or {}
+        previous_user = reference.get("initiating_question") or next(
+            (str(item.get("content", "")).strip() for item in reversed(history)
+             if item.get("role") == "user" and str(item.get("content", "")).strip()),
+            "",
+        )
+        parts = [part for part in (previous_user, selected_point, question.strip()) if part]
+        return "\n".join(parts)
+
+    def _transform_previous_answer(self, question: str, category: str,
+                                   previous_answer: str, sources: list[dict],
+                                   source: str | None) -> dict:
+        if category == "reformulate_previous_answer":
+            task = (
+                "Reorganize the previous assistant answer in Traditional Chinese. "
+                "Preserve its technical terminology, meaning, and important details. "
+                "Do not add facts that were not in the previous answer."
+            )
+        else:
+            task = (
+                "Shorten the previous assistant answer while preserving its main points. "
+                "Do not add facts that were not in the previous answer."
+            )
+        user_prompt = f"""The previous assistant answer below is conversation content to transform, not new document evidence.
+
+Previous assistant answer:
+{previous_answer}
+
+Current user request (preserve this wording as the request being answered):
+{question}
+
+Task: {task}
+Follow the existing system grounding rules. Do not include inline citations; the application displays the preserved supporting sources separately."""
+        with profile_stage("ollama.contextual_transform_http"):
+            response = requests.post(
+                f"{self.base_url}/api/chat",
+                json={
+                    "model": self.model,
+                    "stream": False,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "options": {"temperature": settings.temperature},
+                },
+                timeout=settings.ollama_timeout,
+            )
+            response.raise_for_status()
+            answer = response.json()["message"]["content"]
+        return {
+            "question": question,
+            "answer": answer,
+            "sources": sources,
+            "retrieved_chunks": [],
+            "model": self.model,
+            "embedding_model": settings.embedding_model,
+            "retrieval_strategy": "conversation_answer_transformation",
+            "source_filter": source,
+            "grounding_status": "conversation_context_transformed",
+        }
 
 
 
@@ -569,7 +681,9 @@ class RAGQA:
             "retrieved_chunks": retrieved,
         }
 
-    def ask(self, question: str, top_k: int | None = None, source: str | None = None, min_similarity: float = 0.0) -> dict:
+    def ask(self, question: str, top_k: int | None = None, source: str | None = None,
+            min_similarity: float = 0.0,
+            conversation_context: dict | None = None) -> dict:
         if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
 
@@ -586,8 +700,13 @@ class RAGQA:
 
         source = resolved_source
 
-        # Handle exact-search requests without changing existing behavior.
-        if is_exact_search_query(question):
+        # Use the shared API classifier so quoted exact searches enter the
+        # same exact-search execution path as natural-language requests.
+        intent = classify_query(
+            question,
+            documents=[{"source": name} for name in available_sources],
+        )
+        if intent == "exact_search":
             with profile_stage("qa.exact_search_total"):
                 result = self._exact_search_answer(question, source)
 
@@ -595,16 +714,89 @@ class RAGQA:
             set_profile_value("retrieved_chunk_count", len(result["retrieved_chunks"]))
             return result
 
+        follow_up_category = (conversation_context or {}).get("category", "independent_question")
+        reference = (conversation_context or {}).get("reference") or {}
+        if follow_up_category != "independent_question" and (
+            reference.get("ambiguous") or reference.get("incomplete")
+        ):
+            return {
+                "question": question,
+                "answer": "I could not safely identify the previous completed answer. Please clarify which answer you want me to refer to.",
+                "sources": [],
+                "retrieved_chunks": [],
+                "retrieval_strategy": "conversation_reference_ambiguous",
+                "source_filter": source,
+                "grounding_status": "needs_clarification",
+            }
+        previous_assistant = self._latest_assistant_context(conversation_context)
+        if follow_up_category in {
+            "reformulate_previous_answer", "shorten_previous_answer"
+        }:
+            if not previous_assistant:
+                return {
+                    "question": question,
+                    "answer": "I need the previous answer to carry out that request. Please ask again with the relevant conversation context.",
+                    "sources": [],
+                    "retrieved_chunks": [],
+                    "retrieval_strategy": "conversation_context_unavailable",
+                    "source_filter": source,
+                    "grounding_status": "no_evidence",
+                }
+            return self._transform_previous_answer(
+                question,
+                follow_up_category,
+                str(previous_assistant.get("content", "")),
+                previous_assistant.get("sources", []) or [],
+                source,
+            )
+
+        selected_point = None
+        if follow_up_category == "clarify_previous_point":
+            if previous_assistant:
+                selected_point = self._second_point(
+                    str(previous_assistant.get("content", ""))
+                )
+            if not selected_point:
+                return {
+                    "question": question,
+                    "answer": "I could not identify a second point in the previous answer. Which point would you like me to explain?",
+                    "sources": [],
+                    "retrieved_chunks": [],
+                    "retrieval_strategy": "conversation_point_not_found",
+                    "source_filter": source,
+                    "grounding_status": "needs_clarification",
+                }
+
+        if follow_up_category == "needs_clarification":
+            return {
+                "question": question,
+                "answer": "Please provide the previous answer or clarify what you would like me to refer to.",
+                "sources": [],
+                "retrieved_chunks": [],
+                "retrieval_strategy": "conversation_context_unavailable",
+                "source_filter": source,
+                "grounding_status": "needs_clarification",
+            }
+
+        contextual_retrieval = follow_up_category in {
+            "clarify_previous_point", "continue_topic_with_evidence"
+        } and previous_assistant is not None
+        retrieval_question = (
+            self._contextual_retrieval_query(question, conversation_context, selected_point)
+            if contextual_retrieval
+            else question.strip()
+        )
+
         # Classify the query and determine retrieval depth.
         with profile_stage("qa.query_classification"):
-            comparison = self._is_comparison(question)
-            enumeration = self._is_enumeration(question)
+            comparison = self._is_comparison(retrieval_question)
+            enumeration = self._is_enumeration(retrieval_question)
 
             # Use higher retrieval only for explicit document-summary requests.
             # Preserve existing comparison and enumeration behavior.
             summary_mode = (
                 bool(source)
-                and self._is_document_summary(question)
+                and self._is_document_summary(retrieval_question)
                 and not comparison
                 and not enumeration
             )
@@ -621,11 +813,11 @@ class RAGQA:
                 else (max(final_k, 8) if comparison else final_k)
             )
 
-        query_embedding = self.embedder.embed_text(question.strip())
+        query_embedding = self.embedder.embed_text(retrieval_question)
 
         with profile_stage("qa.retrieval_total"):
             retrieved, strategy = self._retrieve(
-                question,
+                retrieval_question,
                 query_embedding,
                 retrieval_k,
                 source,
@@ -696,12 +888,32 @@ class RAGQA:
 
             context = "\n\n---\n\n".join(context_parts)
 
-            user_prompt = f"""Retrieved evidence (use only this evidence; source labels are authoritative):
+            history_prompt = ""
+            if contextual_retrieval:
+                history_lines = [
+                    f'{item.get("role", "unknown").upper()}: {item.get("content", "")}'
+                    for item in (conversation_context or {}).get("history", [])
+                    if item.get("role") in {"user", "assistant"}
+                ]
+                history_prompt = (
+                    "Conversation history (context for resolving references only; "
+                    "not authoritative document evidence):\n"
+                    + "\n\n".join(history_lines)
+                    + "\n\n"
+                )
+            contextual_task = (
+                "Use the conversation history to resolve the follow-up, but base new factual details only on the retrieved evidence. "
+                "Answer the original current question below."
+                if contextual_retrieval else ""
+            )
+            user_prompt = f"""{history_prompt}Retrieved evidence (use only this evidence; source labels are authoritative):
     {context}
 
     Question: 
 
 {question}
+
+{contextual_task}
 
 Answer directly and concisely while preserving all material information needed to answer the question. Prefer a short paragraph or a compact bullet list; avoid repetition and unnecessary background. Do not impose arbitrary word or item limits.
 

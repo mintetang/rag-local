@@ -3,6 +3,11 @@ import DocumentScopeSelector from "./DocumentScopeSelector";
 
 export default function ChatComposer({ selectedChatTask, taskOptions, onSelectTask, messages, busy, recentlyUploadedSources, onDismissSuggestions, onOpenDocument, onUseDocumentSuggestion, docs, selectedSource, onSelectSource, historyLoading, composerRef, text, onTextChange, onAsk, onOpenSettings }) {
   return <div className="composerWrap">
+    <aside className="chatLanguageTip" aria-label="Language tip">
+      <strong>Language tip</strong>
+      <span>For more reliable response language, ask your question in the language you want the answer to use.</span>
+      <span lang="zh-Hant">例如：若需要繁體中文回答，請直接使用繁體中文提問。</span>
+    </aside>
     {(selectedChatTask || messages.length > 0) && <div className="activeTaskRow">
       <label htmlFor="activeChatTask">{selectedChatTask ? "Active task" : "Task"}</label>
       <select id="activeChatTask" value={selectedChatTask} onChange={(event) => onSelectTask(event.target.value)} disabled={busy}>

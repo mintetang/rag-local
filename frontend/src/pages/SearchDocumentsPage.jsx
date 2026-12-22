@@ -11,6 +11,7 @@ export default function SearchDocumentsPage({ documentSearch, onSearchChange, on
       {contentSearchBusy && <LoaderCircle className="spin" size={16} aria-label="Searching document content" />}
       {documentSearch && <button type="button" onClick={() => onSearchChange("")} aria-label="Clear search" title="Clear search"><X size={16} /></button>}
     </label>
+    <small className="searchTips">Search normally for general questions or keywords. Use quotation marks (“...” or ‘...’) to find an exact phrase, for example “Mendix” or “SAP Quality Management”.</small>
     {contentSearchError && <small role="alert" className="errorText workspaceError">{contentSearchError}</small>}
     <div className="quickFilters" aria-label="Filter by category">
       <button type="button" className={documentCategory === "all" ? "quickFilter active" : "quickFilter"} onClick={() => onCategoryChange("all")}>All categories</button>
