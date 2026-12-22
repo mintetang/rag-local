@@ -310,6 +310,7 @@ export default function App() {
   const contentSearchRequestRef = useRef(0);
   const searchHistoryRequestRef = useRef(0);
   const restoredSearchSignatureRef = useRef(null);
+  const confirmedSearchSignatureRef = useRef(null);
   const createdTextSaveRef = useRef(false);
 
   const filteredDocs = docs
@@ -601,13 +602,6 @@ export default function App() {
           const historySignature = JSON.stringify([query, documentCategory, documentType, documentSort]);
           if (restoredSearchSignatureRef.current === historySignature) {
             restoredSearchSignatureRef.current = null;
-          } else {
-            restoredSearchSignatureRef.current = null;
-            void recordSearchHistory(query, {
-              categoryFilter: documentCategory,
-              fileTypeFilter: documentType,
-              sortOption: documentSort,
-            });
           }
 
         }
@@ -1182,9 +1176,22 @@ export default function App() {
   }
   function updateDocumentSearch(value) {
     restoredSearchSignatureRef.current = null;
+    confirmedSearchSignatureRef.current = null;
     invalidateContentSearch();
     setContentSearchBusy(Boolean(value.trim()));
     setDocumentSearch(value);
+  }
+  function confirmDocumentSearch() {
+    const query = documentSearch.trim();
+    if (!query) return;
+    const signature = JSON.stringify([query, documentCategory, documentType, documentSort]);
+    if (confirmedSearchSignatureRef.current === signature) return;
+    confirmedSearchSignatureRef.current = signature;
+    void recordSearchHistory(query, {
+      categoryFilter: documentCategory,
+      fileTypeFilter: documentType,
+      sortOption: documentSort,
+    });
   }
   function updateDocumentCategory(value) {
     restoredSearchSignatureRef.current = null;
@@ -1433,6 +1440,7 @@ export default function App() {
           <SearchDocumentsPage
             documentSearch={documentSearch}
             onSearchChange={updateDocumentSearch}
+            onConfirmSearch={confirmDocumentSearch}
             contentSearchBusy={contentSearchBusy}
             contentSearchError={contentSearchError}
             documentCategory={documentCategory}
