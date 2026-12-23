@@ -910,10 +910,11 @@ export default function App() {
     }
   }
 
-  async function ask() {
-    const typedQuestion = text.trim();
+  async function ask(quickActionPrompt = null) {
+    const isQuickAction = typeof quickActionPrompt === "string";
+    const typedQuestion = isQuickAction ? quickActionPrompt : text.trim();
     if (busy || historyLoading) return;
-    if (!typedQuestion && selectedChatTask !== "summarize") {
+    if (!isQuickAction && !typedQuestion && selectedChatTask !== "summarize") {
       setError(selectedChatTask === "find"
         ? "Enter the information you want to find."
         : selectedChatTask === "analyze"
@@ -922,11 +923,11 @@ export default function App() {
       return;
     }
     const visibleQuestion = typedQuestion || (selectedSource ? `Summarize ${selectedSource}.` : "Summarize the selected documents.");
-    const task = CHAT_TASKS[selectedChatTask];
+    const task = isQuickAction ? null : CHAT_TASKS[selectedChatTask];
     const question = task
       ? `${visibleQuestion}\n\n[Chat task intent: ${task.intent}]`
       : visibleQuestion;
-    setText("");
+    if (!isQuickAction) setText("");
     setError("");
     setMessages((prev) => [...prev, { role: "user", content: visibleQuestion }]);
     setBusy(true);
@@ -1479,7 +1480,13 @@ export default function App() {
               </div>
             </div>
             <div className="scroll" ref={scrollRef}>
-              {!messages.length ? <ChatWelcome selectedChatTask={selectedChatTask} onSelectTask={selectChatTask} /> : <ChatMessageList messages={messages} busy={busy} renderMessageMarkdown={renderMessageMarkdown} groupMessageSources={groupMessageSources} documentViewUrl={api.documentViewUrl} documentDownloadUrl={api.documentDownloadUrl} />}
+              {!messages.length ? <ChatWelcome selectedChatTask={selectedChatTask} onSelectTask={selectChatTask} /> : <ChatMessageList messages={messages} busy={busy} historyLoading={historyLoading} onQuickAction={(action) => ask(action === "simplify"
+                ? "Please explain the previous answer in plain language. Use shorter sentences and familiar examples. Preserve the original meaning and important facts. Avoid unnecessary technical terminology."
+                : action === "businessExamples"
+                  ? "Based on the previous explanation, provide practical business examples relevant to warehouse operations and management. Include warehouse KPIs, automation, bottlenecks, material flow and management decisions where relevant. Clearly distinguish examples and recommendations from facts stated in the source document."
+                : action === "presentationBrief"
+                  ? "請根據目前對話中正在討論的主要文件，整理成一份精簡、完整的繁體中文管理簡報。\n\n來源優先順序：\n1. 目前對話中引用或選取的文件是主要事實來源。\n2. 目前對話脈絡可作為補充背景、簡報架構及管理需求。\n3. 先前的 assistant 回答只能作為補充參考，不可作為唯一來源。\n4. 如果無法識別主要文件，請先詢問使用者要使用哪份文件，不要自行選擇無關文件。\n\n簡報要求：\n1. 使用自然、專業且容易理解的繁體中文。\n2. 根據文件內容與複雜度決定合理的投影片數量，並以合乎邏輯的順序組織內容。\n3. 每張投影片都必須包含標題、3–5 個重點、建議的視覺呈現方式及講者備註。\n4. 保留文件的主要架構、核心訊息、重要結論、事實、數據、技術條件及限制。\n5. 避免不必要的重複及過多細節。\n6. 清楚區分來源文件中的事實、分析、管理建議及說明性例子。\n7. 不可虛構或加入來源不支持的資訊。\n8. 保留實際來源引用及 PDF 頁碼；不可猜測頁碼。\n9. 明確指出證據或來源內容的限制。\n10. 優先使用目前對話中的文件及既有內容，避免不必要的無關檢索。\n\n請直接輸出完整的繁體中文簡報內容，不要只提供一般摘要。"
+                  : "請用繁體中文簡要說明上一則回答。\n\n請使用自然、清楚、容易理解的中文，盡量以簡短句子和重點條列呈現。保留原回答的重要事實、數據、技術意義及必要條件，不要自行添加未經來源支持的資訊。避免不必要的專業術語；如必須使用，請簡單解釋。若原回答包含文件引用，請保留相關來源引用。")} renderMessageMarkdown={renderMessageMarkdown} groupMessageSources={groupMessageSources} documentViewUrl={api.documentViewUrl} documentDownloadUrl={api.documentDownloadUrl} />}
             </div>
             <ChatComposer
               selectedChatTask={selectedChatTask}
