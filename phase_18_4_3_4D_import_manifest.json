@@ -1,0 +1,364 @@
+{
+  "phase": "18.4.3.4D2-D3",
+  "created_date": "2026-12-30",
+  "preparation_only": true,
+  "database_validation": {
+    "target": "192.168.70.128:5432/vectordb",
+    "server_version": "17.11",
+    "read_only": true,
+    "rag_local_table_count": 14,
+    "knowledge_map_tables_present": 6,
+    "knowledge_map_rows": {
+      "generation_runs": 0,
+      "profiles": 0,
+      "passages": 0,
+      "relationships": 0,
+      "relationship_evidence": 0,
+      "curation_history": 0
+    },
+    "extensions": [
+      "pg_trgm 1.6",
+      "pgcrypto 1.3",
+      "plpgsql 1.0",
+      "vector 0.8.7"
+    ]
+  },
+  "source_artifacts": {
+    "profiles": {
+      "path": "C:\\Temp\\Phase18_3_1_2DE\\curated_document_profiles.json",
+      "sha256": "25cb345a3ff32aeefe4dd2b385e52495d460cbdb26b265ee35e01f79b76ccc63"
+    },
+    "relationships": {
+      "path": "C:\\Temp\\Phase18_3_1_2DE\\document_relationships.json",
+      "sha256": "0674fbe58c1d44cf4669bfc05d827b5edffb263c6a95131d05cdf8b8ffbd553e"
+    },
+    "accepted_v7_reference": {
+      "path": "C:\\Temp\\Phase18_3_1_2F\\semantic_knowledge_map_v7.html",
+      "sha256": "045dd3ea5a22500e2846f41eba2d5765e3c30daf864b010044cc0858c6746b8b"
+    }
+  },
+  "v7_consistency": {
+    "profile_document_count": 5,
+    "profile_and_evidence_fields_exact_match": true,
+    "pair_count": 10,
+    "pair_evaluations_exact_match": true,
+    "relationship_count": 11,
+    "relationships_exact_match": true,
+    "failed_pairs": 0
+  },
+  "documents": [
+    {
+      "poc_document_id": "D1",
+      "poc_filename": "Green Warehouse KPIs.pdf",
+      "production_document_source": "Green Warehouse KPIs.pdf",
+      "mapping_method": "filename_and_sha256",
+      "source_sha256": "4decb417358f32a1742b068cf36984cd10ea6fae42e220b3c281be6307bee7d5",
+      "source_sha256_status": "MATCH",
+      "extraction_sha256": null,
+      "extraction_version": null,
+      "extraction_status": "MISSING_NOT_FABRICATED",
+      "unmatched_unique_passage_ids": [
+        "D1-P02-S002",
+        "D1-P03-S002"
+      ],
+      "unverified_exact_passage_ids": [
+        "D1-P02-S002",
+        "D1-P03-S002"
+      ],
+      "whitespace_only_candidate_passage_ids": [],
+      "unmatched_even_after_normalization_ids": [
+        "D1-P02-S002",
+        "D1-P03-S002"
+      ]
+    },
+    {
+      "poc_document_id": "D2",
+      "poc_filename": "FlexSim_vs_SIMUL8.pdf",
+      "production_document_source": "FlexSim_vs_SIMUL8.pdf",
+      "mapping_method": "filename_and_sha256",
+      "source_sha256": "f154cdbb655c7934fc7a76ff77fc71b4f89e3a4b0357e6f37ed2ad95d32b4e9d",
+      "source_sha256_status": "MATCH",
+      "extraction_sha256": null,
+      "extraction_version": null,
+      "extraction_status": "MISSING_NOT_FABRICATED",
+      "unmatched_unique_passage_ids": [
+        "D2-P01-S001",
+        "D2-P03-S001"
+      ],
+      "unverified_exact_passage_ids": [
+        "D2-P01-S001",
+        "D2-P03-S001"
+      ],
+      "whitespace_only_candidate_passage_ids": [],
+      "unmatched_even_after_normalization_ids": [
+        "D2-P01-S001",
+        "D2-P03-S001"
+      ]
+    },
+    {
+      "poc_document_id": "D3",
+      "poc_filename": "工廠製造KPI_依角色追蹤指標.pdf",
+      "production_document_source": "????KPI_???????.pdf",
+      "mapping_method": "filename_and_sha256",
+      "source_sha256": "42e154294655ce1587a9d5024906d897ac4b3d05e612eee62be53ed2a7945ad9",
+      "source_sha256_status": "MATCH",
+      "extraction_sha256": null,
+      "extraction_version": null,
+      "extraction_status": "MISSING_NOT_FABRICATED",
+      "unmatched_unique_passage_ids": [
+        "D3-P01-S001",
+        "D3-P03-S001"
+      ],
+      "unverified_exact_passage_ids": [
+        "D3-P01-S001",
+        "D3-P03-S001"
+      ],
+      "whitespace_only_candidate_passage_ids": [],
+      "unmatched_even_after_normalization_ids": [
+        "D3-P01-S001",
+        "D3-P03-S001"
+      ]
+    },
+    {
+      "poc_document_id": "D4",
+      "poc_filename": "The Fundamentals of Process Capability.pdf",
+      "production_document_source": "The Fundamentals of Process Capability.pdf",
+      "mapping_method": "filename_and_sha256",
+      "source_sha256": "936c9dd4c33d99d7ee60325a0fa273d2c5ac0a8fef91da51108eaf05e96d6c46",
+      "source_sha256_status": "MATCH",
+      "extraction_sha256": null,
+      "extraction_version": null,
+      "extraction_status": "MISSING_NOT_FABRICATED",
+      "unmatched_unique_passage_ids": [
+        "D4-P01-S002"
+      ],
+      "unverified_exact_passage_ids": [
+        "D4-P01-S002"
+      ],
+      "whitespace_only_candidate_passage_ids": [],
+      "unmatched_even_after_normalization_ids": [
+        "D4-P01-S002"
+      ]
+    },
+    {
+      "poc_document_id": "D5",
+      "poc_filename": "Minitab Intro.pdf",
+      "production_document_source": "Minitab Introduction_Eng_FW_2026.pdf",
+      "mapping_method": "unique_sha256_rename",
+      "source_sha256": "3f78b9136e22b192338711cbe7cdd33f9e86ba9a7525b24e992c4f00514ffd48",
+      "source_sha256_status": "MATCH",
+      "extraction_sha256": null,
+      "extraction_version": null,
+      "extraction_status": "MISSING_NOT_FABRICATED",
+      "unmatched_unique_passage_ids": [
+        "D5-P56-S002"
+      ],
+      "unverified_exact_passage_ids": [
+        "D5-P04-S001",
+        "D5-P05-S001",
+        "D5-P10-S001",
+        "D5-P12-S001",
+        "D5-P17-S001",
+        "D5-P19-S001",
+        "D5-P38-S001",
+        "D5-P39-S001",
+        "D5-P56-S002",
+        "D5-P56-S003",
+        "D5-P59-S001",
+        "D5-P60-S001",
+        "D5-P61-S001",
+        "D5-P66-S001"
+      ],
+      "whitespace_only_candidate_passage_ids": [
+        "D5-P04-S001",
+        "D5-P05-S001",
+        "D5-P10-S001",
+        "D5-P12-S001",
+        "D5-P17-S001",
+        "D5-P19-S001",
+        "D5-P38-S001",
+        "D5-P39-S001",
+        "D5-P56-S003",
+        "D5-P59-S001",
+        "D5-P60-S001",
+        "D5-P61-S001",
+        "D5-P66-S001"
+      ],
+      "unmatched_even_after_normalization_ids": [
+        "D5-P56-S002"
+      ]
+    }
+  ],
+  "evidence_validation": {
+    "profile_evidence_occurrences": 44,
+    "unique_document_passage_ids": 32,
+    "exact_occurrence_matches_to_same_page_chunks": 13,
+    "whitespace_nfkc_normalized_occurrence_matches": 26,
+    "exact_unique_passage_matches": 11,
+    "whitespace_nfkc_normalized_unique_passage_matches": 24,
+    "unique_passages_without_exact_match": 21,
+    "unique_passages_matching_only_after_whitespace_nfkc": 13,
+    "unique_passages_unmatched_even_after_whitespace_nfkc": 8,
+    "offset_minus_quote_length_matches": 44,
+    "offset_convention": "not established; matching length is diagnostic only",
+    "normalization_is_not_accepted_as_exact_verification": true,
+    "no_passage_text_included": true
+  },
+  "relationships": [
+    {
+      "poc_relationship_id": "REL-D1-D2-001",
+      "source_document_id": "D1",
+      "target_document_id": "D2",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 3,
+      "target_evidence_count": 2,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D1-D3-001",
+      "source_document_id": "D1",
+      "target_document_id": "D3",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 2,
+      "target_evidence_count": 1,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D1-D3-002",
+      "source_document_id": "D1",
+      "target_document_id": "D3",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 1,
+      "target_evidence_count": 1,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D1-D3-003",
+      "source_document_id": "D1",
+      "target_document_id": "D3",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 1,
+      "target_evidence_count": 1,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D1-D4-001",
+      "source_document_id": "D1",
+      "target_document_id": "D4",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 2,
+      "target_evidence_count": 2,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D2-D3-001",
+      "source_document_id": "D2",
+      "target_document_id": "D3",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 2,
+      "target_evidence_count": 2,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D2-D4-001",
+      "source_document_id": "D2",
+      "target_document_id": "D4",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 2,
+      "target_evidence_count": 2,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D2-D5-001",
+      "source_document_id": "D2",
+      "target_document_id": "D5",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 2,
+      "target_evidence_count": 2,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D3-D4-001",
+      "source_document_id": "D3",
+      "target_document_id": "D4",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 2,
+      "target_evidence_count": 2,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D3-D5-001",
+      "source_document_id": "D3",
+      "target_document_id": "D5",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 3,
+      "target_evidence_count": 3,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    },
+    {
+      "poc_relationship_id": "REL-D4-D5-001",
+      "source_document_id": "D4",
+      "target_document_id": "D5",
+      "initial_curation_status": "AI_PROPOSED",
+      "source_evidence_count": 2,
+      "target_evidence_count": 1,
+      "validation_status": "UNVERIFIED",
+      "reason": "one or more referenced passage excerpts do not exactly match the current indexed chunks; review required"
+    }
+  ],
+  "curation": {
+    "relationship_export_available": false,
+    "confirmed_by_user": true,
+    "curation_history_rows_to_import": 0,
+    "fabricated_curation": false
+  },
+  "planned_row_counts_if_all_blockers_resolved": {
+    "generation_runs": 1,
+    "profiles": 5,
+    "passages": 32,
+    "relationships": 11,
+    "relationship_evidence_links": 41,
+    "curation_history": 0
+  },
+  "current_import_eligibility": {
+    "ready": false,
+    "reason_codes": [
+      "EXTRACTION_FINGERPRINTS_AND_VERSIONS_MISSING_FOR_ALL_5_DOCUMENTS",
+      "21_OF_32_PASSAGE_IDS_FAIL_EXACT_CHUNK_MATCH",
+      "8_PASSAGES_FAIL_EVEN_WHITESPACE_NFKC_MATCH",
+      "ALL_11_RELATIONSHIPS_REQUIRE_EVIDENCE_REVIEW"
+    ],
+    "eligible_records_now": 0
+  },
+  "data_handling": {
+    "document_contents_or_passage_quotes_in_manifest": false,
+    "credentials_in_manifest": false,
+    "database_writes_performed": false,
+    "import_executed": false
+  },
+  "production_schema_inspection": {
+    "database": "vectordb",
+    "schema": "rag_local",
+    "server_version": "17.11",
+    "existing_table_count": 14,
+    "km_table_count": 6,
+    "km_table_row_counts": {
+      "generation_runs": 0,
+      "profiles": 0,
+      "passages": 0,
+      "relationships": 0,
+      "relationship_evidence": 0,
+      "curation_history": 0
+    }
+  }
+}

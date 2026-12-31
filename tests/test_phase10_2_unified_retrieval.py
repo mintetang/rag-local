@@ -20,6 +20,9 @@ class FakeVectorStore:
         self.exact_calls = []
         self.semantic_calls = []
 
+    def list_documents(self):
+        return [{"source": "sample.pdf"}]
+
     def search_exact(self, term, source=None):
         self.exact_calls.append((term, source))
         matches = [{

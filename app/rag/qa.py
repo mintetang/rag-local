@@ -5,7 +5,11 @@ from app.config import settings
 from app.embeddings.ollama_embeddings import OllamaEmbeddings
 from app.retrieval.vector_store import VectorStore
 from app.profiling import profile_stage, set_profile_value
-from app.rag.query_router import classify_query, extract_exact_search_term
+from app.rag.query_router import (
+    classify_query,
+    extract_exact_search_term,
+    is_exact_search_query,
+)
 
 SYSTEM_PROMPT = """You are a strict document-grounded AI assistant for a private document knowledge base.
 GROUNDING RULES:

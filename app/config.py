@@ -45,5 +45,15 @@ class Settings(BaseSettings):
     pg_password: str = ""
     pg_schema: str = "rag_local"
 
+    # Knowledge Map is opt-in and remains disabled in existing deployments.
+    knowledge_map_enabled: bool = False
+    knowledge_map_page_limit: int = 20
+    knowledge_map_input_token_budget: int = 8192
+    knowledge_map_output_token_budget: int = 2048
+    knowledge_map_passage_max_chars: int = 1200
+    knowledge_map_profile_schema_version: str = "km-profile-v1"
+    knowledge_map_extraction_version: str = "rag-indexed-pages-v1"
+    knowledge_map_profiling_policy_version: str = "bounded-pages-v1"
+
 
 settings = Settings()
